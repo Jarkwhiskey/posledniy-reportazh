@@ -1,0 +1,9 @@
+# артефакты сборки
+dist/
+*.zip
+*.sha256
+
+# служебное
+*.tmp
+Thumbs.db
+Desktop.ini
