@@ -1,5 +1,5 @@
 /* ------------------------------------------------------------------
-   Точка входа.
+   Точка входа: запуск игры, PWA (офлайн-кэш и установка приложения).
 ------------------------------------------------------------------- */
 (function () {
   window.addEventListener('DOMContentLoaded', () => {
@@ -17,5 +17,33 @@
         String(err && err.message ? err.message : err).replace(/</g, '&lt;') + '</span>';
       document.body.appendChild(box);
     }
+  });
+
+  // Офлайн-режим и установка как приложение (работает на http/https, не на file://)
+  if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.protocol === 'http:')) {
+    window.addEventListener('load', () => {
+      navigator.serviceWorker.register('./sw.js').catch(() => {});
+    });
+  }
+
+  let installPrompt = null;
+  const installBtn = document.getElementById('installBtn');
+  window.addEventListener('beforeinstallprompt', (e) => {
+    e.preventDefault();
+    installPrompt = e;
+    if (installBtn) installBtn.classList.remove('hidden');
+  });
+  if (installBtn) {
+    installBtn.addEventListener('click', () => {
+      if (!installPrompt) return;
+      installPrompt.prompt();
+      Promise.resolve(installPrompt.userChoice).catch(() => {}).then(() => {
+        installPrompt = null;
+        installBtn.classList.add('hidden');
+      });
+    });
+  }
+  window.addEventListener('appinstalled', () => {
+    if (installBtn) installBtn.classList.add('hidden');
   });
 })();

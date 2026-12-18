@@ -99,13 +99,13 @@
     toggleView() {
       if (this.hidden) return;
       this.setView(this.view === 'first' ? 'third' : 'first');
-      this.game.toast(this.view === 'third' ? 'Вид от третьего лица' : 'Вид от первого лица', 1600);
+      this.game.showToast(this.view === 'third' ? 'Вид от третьего лица' : 'Вид от первого лица', 1600);
       this.game.audio.click();
     }
 
     toggleBody() {
       if (this.view !== 'first') {
-        this.game.toast('Тело видно только от первого лица', 2200);
+        this.game.showToast('Тело видно только от первого лица', 2200);
         return;
       }
       this.showBodyFP = !this.showBodyFP;
@@ -113,7 +113,7 @@
         this.model.group.visible = this.showBodyFP;
         this.model.setView(true, this.showBodyFP);
       }
-      this.game.toast(this.showBodyFP ? 'Тело видно' : 'Тело скрыто', 1600);
+      this.game.showToast(this.showBodyFP ? 'Тело видно' : 'Тело скрыто', 1600);
       this.game.audio.click();
     }
 
@@ -138,7 +138,7 @@
 
     toggleFlashlight() {
       if (this.battery <= 0) {
-        this.game.toast('Фонарь не работает. Батарея — в рюкзаке [I].');
+        this.game.showToast('Фонарь не работает. Батарея — в рюкзаке [I].');
         return;
       }
       if (this.camcorder) this.camcorder = false;
@@ -148,7 +148,7 @@
 
     toggleCamcorder() {
       if (this.battery <= 0) {
-        this.game.toast('Камкордеру нужна батарея. Открой рюкзак [I].');
+        this.game.showToast('Камкордеру нужна батарея. Открой рюкзак [I].');
         return;
       }
       this.camcorder = !this.camcorder;
@@ -267,11 +267,15 @@
         return;
       }
 
-      const fwd = (keys.KeyW ? 1 : 0) - (keys.KeyS ? 1 : 0);
-      const strafe = (keys.KeyD ? 1 : 0) - (keys.KeyA ? 1 : 0);
-      this.crouch = !!(keys.KeyC || keys.ControlLeft);
-      const canSprint = keys.ShiftLeft || keys.ShiftRight;
-      this.sprinting = !!(canSprint && !this.crouch && !this.exhausted && this.stamina > 0 && fwd > 0);
+      const t = input.touch || null;
+      const fwd = (keys.KeyW ? 1 : 0) - (keys.KeyS ? 1 : 0) + (t ? t.moveY || 0 : 0);
+      const strafe = (keys.KeyD ? 1 : 0) - (keys.KeyA ? 1 : 0) + (t ? t.moveX || 0 : 0);
+      const inLen = Math.hypot(fwd, strafe);
+      const fwdN = inLen > 1 ? fwd / inLen : fwd;
+      const strafeN = inLen > 1 ? strafe / inLen : strafe;
+      this.crouch = !!(keys.KeyC || keys.ControlLeft || (t && t.crouch));
+      const canSprint = keys.ShiftLeft || keys.ShiftRight || (t && t.sprint);
+      this.sprinting = !!(canSprint && !this.crouch && !this.exhausted && this.stamina > 0 && fwdN > 0.35);
 
       let speed = 3.05;
       if (this.crouch) speed = 1.35;
@@ -280,10 +284,8 @@
 
       const fx = -Math.sin(this.yaw), fz = -Math.cos(this.yaw);
       const rx = Math.cos(this.yaw), rz = -Math.sin(this.yaw);
-      let dx = fx * fwd + rx * strafe;
-      let dz = fz * fwd + rz * strafe;
-      const len = Math.hypot(dx, dz);
-      if (len > 1) { dx /= len; dz /= len; }
+      const dx = fx * fwdN + rx * strafeN;
+      const dz = fz * fwdN + rz * strafeN;
 
       const targetX = dx * speed;
       const targetZ = dz * speed;
@@ -329,7 +331,7 @@
           this.camcorder = false;
           this.game.audio.setNight(false);
           const has = this.game.inventory && this.game.inventory.batteries > 0;
-          this.game.toast(has
+          this.game.showToast(has
             ? 'Фонарь погас. Открой рюкзак [I] и вставь батарею.'
             : 'Фонарь погас. Батарей нет — ищи в катакомбах.', 4200);
         }

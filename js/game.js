@@ -44,6 +44,7 @@
       this.mouseDX = 0;
       this.mouseDY = 0;
       this.keys = {};
+      this.touchInput = { moveX: 0, moveY: 0, sprint: false, crouch: false };
       this.settings = loadSettings();
       this.sensitivity = this.settings.sens;
       this.volume = this.settings.vol;
@@ -56,6 +57,7 @@
 
       this.input = {
         keys: this.keys,
+        touch: this.touchInput,
         consumeMouse: () => {
           const m = { dx: this.mouseDX, dy: this.mouseDY };
           this.mouseDX = 0;
@@ -91,6 +93,7 @@
       this.audio.masterVolume = this.volume;
 
       this.cacheUI();
+      this.touch = C.TouchControls ? new C.TouchControls(this) : null;
       this.bindUI();
       this.bindInput();
 
@@ -194,6 +197,7 @@
       ui.startBtn.addEventListener('click', () => {
         this.audio.init();
         this.audio.setVolume(this.volume);
+        if (this.touch) this.touch.enterFullscreen();
         this.beginRun(true);
       });
       ui.resumeBtn.addEventListener('click', () => this.resume());
@@ -224,6 +228,23 @@
       ui.invGrid.addEventListener('dblclick', () => this.useSelectedItem());
       ui.invTabItems.addEventListener('click', () => this.setInvTab('items'));
       ui.invTabNotes.addEventListener('click', () => this.setInvTab('notes'));
+
+      // сенсорный ввод: подсказка-кнопка, записка и «пропустить» нажимаются пальцем
+      if (ui.prompt) {
+        ui.prompt.addEventListener('click', () => {
+          if (this.state === 'playing' && this.touch && this.touch.enabled) this.interact();
+        });
+      }
+      if (ui.note) {
+        ui.note.addEventListener('click', () => {
+          if (this.state === 'note' && this.touch && this.touch.enabled) this.closeNote();
+        });
+      }
+      if (ui.cineSkip) {
+        ui.cineSkip.addEventListener('click', () => {
+          if (this.cinematic) this.cinematic.skip();
+        });
+      }
 
       ui.sens.addEventListener('input', () => {
         this.sensitivity = parseFloat(ui.sens.value);
@@ -357,6 +378,7 @@
 
     requestLock() {
       if (this.state !== 'playing') return;
+      if (this.touch && this.touch.enabled) return;
       if (document.pointerLockElement === this.canvas) return;
       try {
         const p = this.canvas.requestPointerLock();
@@ -367,6 +389,7 @@
     }
 
     showLockHint() {
+      if (this.touch && this.touch.enabled) return;
       this.lockFailed = true;
       this.lockHintShown = true;
     }
@@ -469,22 +492,28 @@
       this.ui.hud.classList.add('hidden');
       this.updateSealsUI();
       this.updateHUD();
+      if (this.touch) this.touch.reset();
 
       if (withIntro === false) this.enterPlaying();
       else this.startCinematic('intro');
     }
 
     enterPlaying() {
+      const touchMode = !!(this.touch && this.touch.enabled);
       this.state = 'playing';
       this.ui.hud.classList.remove('hidden');
       this.ui.fade.classList.remove('on');
       this.updateSealsUI();
       this.updateHUD();
-      this.showToast('Найди три печати. Не попадайся.', 4200);
-      this.requestLock();
-      setTimeout(() => {
-        if (this.state === 'playing' && !this.locked) this.showLockHint();
-      }, 800);
+      if (touchMode) {
+        this.showToast('Слева — движение, свайп — обзор. Найди три печати.', 4600);
+      } else {
+        this.showToast('Найди три печати. Не попадайся.', 4200);
+        this.requestLock();
+        setTimeout(() => {
+          if (this.state === 'playing' && !this.locked) this.showLockHint();
+        }, 800);
+      }
     }
 
     // ------------------------------------------------------- катсцены
@@ -581,6 +610,7 @@
       const dt = Math.min(0.05, this.clock.getDelta());
       this.time += dt;
 
+      if (this.touch) this.touch.sync();
       if (this.level) this.level.update(dt, this.time);
 
       if (this.state === 'intro' || this.state === 'outro') {
@@ -874,9 +904,11 @@
       this.mouseDX = 0;
       this.mouseDY = 0;
       this.requestLock();
-      setTimeout(() => {
-        if (this.state === 'playing' && !this.locked) this.pause();
-      }, 450);
+      if (!(this.touch && this.touch.enabled)) {
+        setTimeout(() => {
+          if (this.state === 'playing' && !this.locked) this.pause();
+        }, 450);
+      }
     }
 
     // ------------------------------------------------------------ инвентарь
@@ -1002,8 +1034,10 @@
       this.ui.invBody.textContent = p.view === 'first'
         ? (p.showBodyFP ? 'видно' : 'скрыто')
         : '—';
-      this.ui.invViewBtn.textContent = p.view === 'third' ? 'ПЕРВОЕ ЛИЦО · V' : 'ТРЕТЬЕ ЛИЦО · V';
-      this.ui.invBodyBtn.textContent = p.showBodyFP ? 'СКРЫТЬ ТЕЛО · B' : 'ПОКАЗАТЬ ТЕЛО · B';
+      const touch = !!(this.touch && this.touch.enabled);
+      const hint = (s) => (touch ? s.replace(/ · [A-Z]$/, '') : s);
+      this.ui.invViewBtn.textContent = hint(p.view === 'third' ? 'ПЕРВОЕ ЛИЦО · V' : 'ТРЕТЬЕ ЛИЦО · V');
+      this.ui.invBodyBtn.textContent = hint(p.showBodyFP ? 'СКРЫТЬ ТЕЛО · B' : 'ПОКАЗАТЬ ТЕЛО · B');
       this.ui.invBodyBtn.disabled = p.view !== 'first';
 
       this.selectInvSlot(inv.sel, true);
@@ -1049,7 +1083,7 @@
         label = p.camcorder ? 'ВЫКЛЮЧИТЬ КАМКОРДЕР · E' : 'ВКЛЮЧИТЬ КАМКОРДЕР · E';
         enabled = p.battery > 0;
       }
-      this.ui.invUseBtn.textContent = label;
+      this.ui.invUseBtn.textContent = (this.touch && this.touch.enabled) ? label.replace(/ · [A-Z]$/, '') : label;
       this.ui.invUseBtn.disabled = !enabled;
       if (!silent) this.audio.click();
     }
@@ -1150,7 +1184,7 @@
 
       const hiddenUI = p.hidden ? true : false;
       ui.hideVignette.classList.toggle('hidden', !hiddenUI);
-      ui.lookHint.classList.toggle('hidden', this.locked || !this.lockFailed);
+      ui.lookHint.classList.toggle('hidden', this.locked || !this.lockFailed || !!(this.touch && this.touch.enabled));
     }
 
     updateSealsUI() {
