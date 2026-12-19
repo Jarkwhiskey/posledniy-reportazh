@@ -71,8 +71,29 @@ namespace PosledniyReportazh
                             "Не найдена папка www с файлами игры (index.html). Распакуйте архив целиком.");
                     }
 
-                    _listener = new TcpListener(IPAddress.Loopback, 0);
-                    _listener.Start();
+                    // Сначала пробуем постоянный порт: origin (127.0.0.1:порт) не меняется
+                    // между запусками, поэтому настройки (громкость, чувствительность)
+                    // и кэш service worker сохраняются. Если порт занят — берём свободный.
+                    int[] preferred = new int[] { 17812, 17813, 17814, 17815, 17816, 17817, 17818, 17819 };
+                    foreach (int candidate in preferred)
+                    {
+                        try
+                        {
+                            TcpListener probe = new TcpListener(IPAddress.Loopback, candidate);
+                            probe.Start();
+                            _listener = probe;
+                            break;
+                        }
+                        catch
+                        {
+                            _listener = null;
+                        }
+                    }
+                    if (_listener == null)
+                    {
+                        _listener = new TcpListener(IPAddress.Loopback, 0);
+                        _listener.Start();
+                    }
                     _port = ((IPEndPoint)_listener.LocalEndpoint).Port;
                     _url = "http://127.0.0.1:" + _port + "/index.html?desktop=1";
 
