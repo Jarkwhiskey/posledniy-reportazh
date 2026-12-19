@@ -1,0 +1,84 @@
+name: Android APK
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Тег релиза, к которому прикрепить APK (необязательно)'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Stage web game into assets/www
+        run: |
+          set -euo pipefail
+          WWW=android/app/src/main/assets/www
+          rm -rf "$WWW"
+          mkdir -p "$WWW"
+          cp index.html manifest.webmanifest sw.js "$WWW/"
+          cp -r css js icons "$WWW/"
+
+      - name: Build release APK (unsigned)
+        run: gradle -p android assembleRelease --no-daemon --stacktrace
+
+      - name: Align and sign APK
+        id: sign
+        env:
+          KEYSTORE_PASS: 'Reportazh2026!SigningKey'
+        run: |
+          set -euo pipefail
+          VERSION=$(grep -oP "versionName '\K[^']+" android/app/build.gradle)
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)
+          echo "build-tools: $BT, version: $VERSION"
+          APK="Posledniy-Reportazh-v${VERSION}.apk"
+          "$BT/zipalign" -f -p 4 android/app/build/outputs/apk/release/app-release-unsigned.apk aligned.apk
+          "$BT/apksigner" sign \
+            --ks android/keystore/reportazh.p12 \
+            --ks-type PKCS12 \
+            --ks-pass "pass:${KEYSTORE_PASS}" \
+            --key-pass "pass:${KEYSTORE_PASS}" \
+            --out "$APK" aligned.apk
+          "$BT/apksigner" verify --verbose --print-certs "$APK"
+          echo "apk=$APK" >> "$GITHUB_OUTPUT"
+          ls -l "$APK"
+          sha256sum "$APK" | tee "$APK.sha256"
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Posledniy-Reportazh-APK
+          path: Posledniy-Reportazh-v*.apk*
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Attach APK to GitHub Release
+        if: github.event_name == 'release' || inputs.tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+          APK: ${{ steps.sign.outputs.apk }}
+        run: |
+          set -euo pipefail
+          gh release upload "$TAG" "$APK" "$APK.sha256" --clobber

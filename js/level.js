@@ -1,5 +1,7 @@
 /* ------------------------------------------------------------------
-   Генерация катакомб: лабиринт, залы, реквизит, свет, предметы, решётка.
+   Генерация катакомб: нерегулярные залы (прихожая, часовня, склепы,
+   оссуарий, цистерна, кельи), извилистые галереи разной ширины,
+   погребальные ниши-тупики. Реквизит, свет, предметы, решётка.
 ------------------------------------------------------------------- */
 (function () {
   const C = (window.Catacombs = window.Catacombs || {});
@@ -7,6 +9,20 @@
   const WALL_H = 2.9;
   const GW = 21;
   const GH = 21;
+  const DIRS = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+  const SIDE_NAME = { '1,0': 'e', '-1,0': 'w', '0,1': 's', '0,-1': 'n' };
+
+  // Тёплые/холодные оттенки пола и стен по типам помещений
+  const TINTS = {
+    corridor: [1.0, 1.0, 1.0],
+    entry: [1.04, 0.98, 0.88],
+    ritual: [1.02, 0.82, 0.74],
+    crypt: [0.8, 0.87, 0.98],
+    ossuary: [0.97, 0.93, 0.84],
+    cistern: [0.68, 0.84, 0.9],
+    cell: [0.95, 0.9, 0.82],
+    shrine: [1.0, 0.9, 0.8],
+  };
 
   function mulberry32(a) {
     return function () {
@@ -24,6 +40,35 @@
       [arr[i], arr[j]] = [arr[j], arr[i]];
     }
     return arr;
+  }
+
+  // Формы залов: прямоугольник, «восьмиугольник» со срезанными углами,
+  // крестовина с широкими рукавами, прямоугольник с вырезанным углом.
+  function shapeCells(kind, w, h) {
+    const set = new Set();
+    const rects = [];
+    const addRect = (c0, r0, c1, r1) => {
+      rects.push({ c0, r0, c1, r1 });
+      for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) set.add(c + ',' + r);
+    };
+    if (kind === 'chamfer' && w >= 3 && h >= 3) {
+      addRect(1, 0, w - 2, 0);
+      addRect(0, 1, w - 1, h - 2);
+      addRect(1, h - 1, w - 2, h - 1);
+    } else if (kind === 'plus' && w >= 4 && h >= 4) {
+      const lx = Math.floor((w - 3) / 2), rx = lx + 2;
+      const ty = Math.floor((h - 3) / 2), by = ty + 2;
+      addRect(lx, 0, rx, h - 1);
+      addRect(0, ty, w - 1, by);
+    } else if (kind === 'notch' && w >= 3 && h >= 3) {
+      addRect(0, 0, w - 1, h - 2);
+      addRect(0, h - 1, w - 2, h - 1);
+    } else {
+      addRect(0, 0, w - 1, h - 1);
+    }
+    const cells = [];
+    for (let r = 0; r < h; r++) for (let c = 0; c < w; c++) if (set.has(c + ',' + r)) cells.push({ c, r });
+    return { cells, rects };
   }
 
   // ------------------------------------------------------------ builder
@@ -112,7 +157,6 @@
         guv[i * 2] = this.uv[i * 2];
         guv[i * 2 + 1] = this.uv[i * 2 + 1];
 
-        // AO
         let ao;
         if (this.aoMode === 'wall') ao = 0.5 + 0.5 * Math.min(1, y / 1.9);
         else if (this.aoMode === 'floor') ao = 0.88 + 0.12 * Math.abs(Math.sin(x * 3.7 + z * 2.3));
@@ -210,6 +254,9 @@
       this.seed = seed || (Date.now() % 100000);
       this.rand = mulberry32(this.seed);
       this.grid = [];
+      this.cellRoom = [];
+      this.rooms = [];
+      this.niches = [];
       this.candles = [];
       this.colliders = [];
       this.interactables = [];
@@ -221,6 +268,7 @@
       this.scene.add(this.group);
       this.materials = {};
       this.occupied = new Set();
+      this.decoratedWalls = new Set();
       this.startCell = { c: 1, r: 1 };
       this.exitCell = null;
       this.exitSide = 'e';
@@ -257,6 +305,10 @@
       return c > 0 && r > 0 && c < GW - 1 && r < GH - 1;
     }
 
+    isInner(c, r) {
+      return c >= 1 && r >= 1 && c <= GW - 2 && r <= GH - 2;
+    }
+
     isBlocked(x, z, radius) {
       const r = radius || 0.34;
       const pts = [[-r, -r], [r, -r], [-r, r], [r, r]];
@@ -290,98 +342,505 @@
       });
     }
 
-    // ---------------------------------------------------------- генерация
-    generate() {
-      const grid = [];
-      for (let r = 0; r < GH; r++) grid.push(new Array(GW).fill(1));
-      const stack = [[1, 1]];
-      grid[1][1] = 0;
-      const dirs = [[2, 0], [-2, 0], [0, 2], [0, -2]];
-      while (stack.length) {
-        const [c, r] = stack[stack.length - 1];
-        const order = shuffle(dirs.slice(), this.rand);
-        let moved = false;
-        for (let i = 0; i < order.length; i++) {
-          const nc = c + order[i][0], nr = r + order[i][1];
-          if (nc > 0 && nr > 0 && nc < GW - 1 && nr < GH - 1 && grid[nr][nc] === 1) {
-            grid[r + order[i][1] / 2][c + order[i][0] / 2] = 0;
-            grid[nr][nc] = 0;
-            stack.push([nc, nr]);
-            moved = true;
-            break;
-          }
-        }
-        if (!moved) stack.pop();
-      }
+    faceKey(c, r, side) { return c + ',' + r + ',' + side; }
 
-      // петли
-      for (let r = 1; r < GH - 1; r++) {
-        for (let c = 1; c < GW - 1; c++) {
-          if (grid[r][c] !== 1) continue;
-          const h = grid[r][c - 1] === 0 && grid[r][c + 1] === 0;
-          const v = grid[r - 1][c] === 0 && grid[r + 1][c] === 0;
-          if ((h || v) && this.rand() < 0.24) grid[r][c] = 0;
-        }
-      }
-
-      // залы
-      const rooms = [
-        { c0: 8, r0: 8, c1: 12, r1: 12, type: 'ritual' },
-        { c0: 2, r0: 14, c1: 6, r1: 18, type: 'crypt' },
-        { c0: 14, r0: 2, c1: 18, r1: 6, type: 'crypt' },
-        { c0: 14, r0: 14, c1: 18, r1: 18, type: 'crypt' },
-      ];
-      for (const room of rooms) {
-        for (let r = room.r0; r <= room.r1; r++) {
-          for (let c = room.c0; c <= room.c1; c++) {
-            if (this.inBounds(c, r)) grid[r][c] = 0;
-          }
-        }
-      }
-      // стартовая площадка
-      grid[1][1] = 0;
-      this.rooms = rooms;
-      this.grid = grid;
-    }
-
-    computeDistances() {
+    bfs(from) {
       const dist = [];
-      for (let r = 0; r < GH; r++) dist.push(new Int32Array(GW).fill(-1));
-      const q = [[this.startCell.c, this.startCell.r]];
-      dist[this.startCell.r][this.startCell.c] = 0;
+      for (let r = 0; r < GH; r++) dist.push(new Int16Array(GW).fill(-1));
+      const q = [[from.c, from.r]];
+      dist[from.r][from.c] = 0;
       let head = 0;
-      const D = [[1, 0], [-1, 0], [0, 1], [0, -1]];
       while (head < q.length) {
-        const [c, r] = q[head++];
+        const c = q[head][0], r = q[head][1];
+        head++;
         for (let i = 0; i < 4; i++) {
-          const nc = c + D[i][0], nr = r + D[i][1];
-          if (!this.isWall(nc, nr) && this.inBounds(nc, nr) && dist[nr][nc] === -1) {
-            dist[nr][nc] = dist[r][c] + 1;
-            q.push([nc, nr]);
-          }
+          const nc = c + DIRS[i][0], nr = r + DIRS[i][1];
+          if (nc < 0 || nr < 0 || nc >= GW || nr >= GH) continue;
+          if (this.grid[nr][nc] !== 0 || dist[nr][nc] !== -1) continue;
+          dist[nr][nc] = dist[r][c] + 1;
+          q.push([nc, nr]);
         }
       }
-      this.dist = dist;
       return dist;
     }
 
-    chooseExit() {
-      let best = null, bestD = -1;
-      for (let r = 1; r < GH - 1; r++) {
-        for (let c = 1; c < GW - 1; c++) {
-          if (this.grid[r][c] !== 0) continue;
-          if (c === this.startCell.c && r === this.startCell.r) continue;
-          const border = c === 1 || c === GW - 2 || r === 1 || r === GH - 2;
-          if (!border) continue;
-          const d = this.dist[r][c];
-          if (d > bestD) { bestD = d; best = { c, r }; }
+    computeDistances() {
+      this.dist = this.bfs(this.startCell);
+      return this.dist;
+    }
+
+    roomsOfType(type) {
+      return this.rooms.filter((r) => r.type === type);
+    }
+
+    // ---------------------------------------------------------- планировка
+    planRoom(type, variants, opts) {
+      opts = opts || {};
+      const attempts = opts.attempts || 90;
+      const area = opts.area || { cMin: 1, cMax: GW - 2, rMin: 1, rMax: GH - 2 };
+      let best = null, bestScore = -Infinity;
+      for (let i = 0; i < attempts; i++) {
+        const v = variants[Math.floor(this.rand() * variants.length)];
+        const cMin = area.cMin;
+        const cMax = isFinite(area.cMax) ? Math.min(area.cMax, GW - 1 - v.w) : GW - 1 - v.w;
+        const rMin = area.rMin;
+        const rMax = isFinite(area.rMax) ? Math.min(area.rMax, GH - 1 - v.h) : GH - 1 - v.h;
+        if (cMax < cMin || rMax < rMin) continue;
+        const c0 = cMin + Math.floor(this.rand() * (cMax - cMin + 1));
+        const r0 = rMin + Math.floor(this.rand() * (rMax - rMin + 1));
+
+        // вокруг зала должна остаться хотя бы одна клетка стены
+        let clear = true;
+        for (let r = r0 - 1; r <= r0 + v.h && clear; r++) {
+          for (let c = c0 - 1; c <= c0 + v.w; c++) {
+            if (r < 0 || c < 0 || r >= GH || c >= GW || this.grid[r][c] !== 1) { clear = false; break; }
+          }
+        }
+        if (!clear) continue;
+
+        const shape = shapeCells(v.kind, v.w, v.h);
+        const cx = c0 + (v.w - 1) / 2, cr = r0 + (v.h - 1) / 2;
+        let score = this.rand() * 0.02;
+        if (opts.spread) {
+          let minD = 99;
+          for (const room of this.rooms) {
+            const d = Math.abs(room.cx - cx) + Math.abs(room.cr - cr);
+            if (d < minD) minD = d;
+          }
+          score += minD;
+        }
+        if (score > bestScore) {
+          bestScore = score;
+          best = { type, shape, c0, r0, v, cx, cr };
+        }
+        if (!opts.spread) break;
+      }
+      if (!best) return null;
+      return this.commitRoom(best);
+    }
+
+    commitRoom(plan) {
+      const w = plan.v.w, h = plan.v.h;
+      const room = {
+        type: plan.type,
+        index: this.rooms.length,
+        cells: [],
+        rects: [],
+        bbox: { c0: plan.c0, r0: plan.r0, c1: plan.c0 + w - 1, r1: plan.r0 + h - 1 },
+        cx: plan.c0 + (w - 1) / 2,
+        cr: plan.r0 + (h - 1) / 2,
+        alcoves: [],
+      };
+      room.id = room.type + room.index;
+      for (const rc of plan.shape.rects) {
+        room.rects.push({
+          c0: rc.c0 + plan.c0, r0: rc.r0 + plan.r0,
+          c1: rc.c1 + plan.c0, r1: rc.r1 + plan.r0,
+        });
+      }
+      for (const cell of plan.shape.cells) {
+        const c = cell.c + plan.c0, r = cell.r + plan.r0;
+        this.grid[r][c] = 0;
+        this.cellRoom[r][c] = room.index;
+        room.cells.push({ c, r });
+      }
+      this.rooms.push(room);
+      return room;
+    }
+
+    generate() {
+      const grid = [];
+      const cellRoom = [];
+      for (let r = 0; r < GH; r++) {
+        grid.push(new Array(GW).fill(1));
+        cellRoom.push(new Array(GW).fill(-1));
+      }
+      this.grid = grid;
+      this.cellRoom = cellRoom;
+      this.rooms = [];
+      this.niches = [];
+
+      // 1. Прихожая со лестницей наверх — в случайном углу
+      const corner = Math.floor(this.rand() * 4);
+      const left = corner % 2 === 0, top = corner < 2;
+      const entryArea = {
+        cMin: left ? 1 : 16, cMax: left ? 2 : 17,
+        rMin: top ? 1 : 16, rMax: top ? 2 : 17,
+      };
+      let entry = this.planRoom('entry',
+        [{ kind: 'rect', w: 3, h: 2 }, { kind: 'rect', w: 2, h: 2 }, { kind: 'rect', w: 2, h: 3 }],
+        { area: entryArea, spread: false });
+      if (!entry) entry = this.planRoom('entry', [{ kind: 'rect', w: 2, h: 2 }], {});
+      this.startCell = { c: Math.round(entry.cx), r: Math.round(entry.cr) };
+
+      // 2. Часовня культа — ближе к середине
+      const ritualVariants = [
+        { kind: 'plus', w: 5, h: 5 }, { kind: 'chamfer', w: 5, h: 5 }, { kind: 'rect', w: 5, h: 5 },
+        { kind: 'rect', w: 5, h: 4 }, { kind: 'rect', w: 4, h: 5 },
+        { kind: 'chamfer', w: 4, h: 4 }, { kind: 'rect', w: 4, h: 4 },
+      ];
+      let ritual = this.planRoom('ritual', ritualVariants, {
+        area: { cMin: 7, cMax: 10, rMin: 7, rMax: 10 }, spread: true, attempts: 120,
+      });
+      if (!ritual) ritual = this.planRoom('ritual', [{ kind: 'rect', w: 4, h: 4 }], { spread: true });
+
+      // 3. Три склепа — максимально далеко друг от друга
+      const cryptVariants = [
+        { kind: 'rect', w: 3, h: 3 }, { kind: 'chamfer', w: 3, h: 3 },
+        { kind: 'rect', w: 4, h: 3 }, { kind: 'rect', w: 3, h: 4 },
+        { kind: 'notch', w: 4, h: 3 }, { kind: 'notch', w: 3, h: 4 },
+        { kind: 'rect', w: 4, h: 4 },
+      ];
+      for (let i = 0; i < 3; i++) {
+        this.planRoom('crypt', cryptVariants, { spread: true, attempts: 140 });
+      }
+
+      // 4. Хозяйственные и особые помещения
+      const extraOrder = shuffle(['ossuary', 'cistern', 'cell', 'shrine'], this.rand);
+      const extraVariants = {
+        ossuary: [
+          { kind: 'rect', w: 3, h: 2 }, { kind: 'rect', w: 2, h: 3 },
+          { kind: 'chamfer', w: 3, h: 3 }, { kind: 'rect', w: 4, h: 3 }, { kind: 'notch', w: 3, h: 3 },
+        ],
+        cistern: [
+          { kind: 'rect', w: 3, h: 3 }, { kind: 'rect', w: 4, h: 3 },
+          { kind: 'rect', w: 3, h: 4 }, { kind: 'chamfer', w: 4, h: 4 },
+        ],
+        cell: [
+          { kind: 'rect', w: 2, h: 2 }, { kind: 'rect', w: 2, h: 3 }, { kind: 'rect', w: 3, h: 2 },
+        ],
+        shrine: [
+          { kind: 'rect', w: 2, h: 3 }, { kind: 'rect', w: 3, h: 2 },
+          { kind: 'chamfer', w: 3, h: 3 }, { kind: 'notch', w: 3, h: 3 },
+        ],
+      };
+      for (const t of extraOrder) {
+        this.planRoom(t, extraVariants[t], { spread: true, attempts: 90 });
+      }
+
+      // 5. Коридоры, петли, широкие галереи, выход, приделы и ниши
+      this.connectRooms();
+      this.widenGalleries();
+      this.carveExitPassage();
+      this.carveAllAlcoves();
+      this.carveNiches(12);
+      this.computeDistances();
+    }
+
+    nearestCells(A, B) {
+      let best = null, bd = Infinity;
+      for (const a of A.cells) {
+        for (const b of B.cells) {
+          const d = Math.abs(a.c - b.c) + Math.abs(a.r - b.r);
+          if (d < bd) { bd = d; best = { a, b }; }
+          else if (d === bd && this.rand() < 0.3) best = { a, b };
         }
       }
-      this.exitCell = best || { c: GW - 2, r: GH - 2 };
-      if (this.exitCell.c === 1) this.exitSide = 'w';
-      else if (this.exitCell.c === GW - 2) this.exitSide = 'e';
-      else if (this.exitCell.r === 1) this.exitSide = 'n';
-      else this.exitSide = 's';
+      return best;
+    }
+
+    carvePath(a, b, spec) {
+      const carveH = (c0, c1, r) => {
+        const lo = Math.min(c0, c1), hi = Math.max(c0, c1);
+        for (let c = lo; c <= hi; c++) if (this.isInner(c, r)) this.grid[r][c] = 0;
+      };
+      const carveV = (r0, r1, c) => {
+        const lo = Math.min(r0, r1), hi = Math.max(r0, r1);
+        for (let r = lo; r <= hi; r++) if (this.isInner(c, r)) this.grid[r][c] = 0;
+      };
+      if (a.c === b.c) { carveV(a.r, b.r, a.c); return; }
+      if (a.r === b.r) { carveH(a.c, b.c, a.r); return; }
+      if (spec && spec.kind === 'Z') {
+        if (spec.axis === 'x') {
+          carveH(a.c, spec.m, a.r);
+          carveV(a.r, b.r, spec.m);
+          carveH(spec.m, b.c, b.r);
+        } else {
+          carveV(a.r, spec.m, a.c);
+          carveH(a.c, b.c, spec.m);
+          carveV(spec.m, b.r, b.c);
+        }
+        return;
+      }
+      if (spec && spec.first === 'v') {
+        carveV(a.r, b.r, a.c);
+        carveH(a.c, b.c, b.r);
+      } else {
+        carveH(a.c, b.c, a.r);
+        carveV(a.r, b.r, b.c);
+      }
+    }
+
+    connectPair(A, B, allowZig) {
+      const pair = this.nearestCells(A, B);
+      const a = { c: pair.a.c, r: pair.a.r };
+      const b = { c: pair.b.c, r: pair.b.r };
+      const dc = Math.abs(a.c - b.c), dr = Math.abs(a.r - b.r);
+      let spec = null;
+      if (allowZig && dc >= 2 && dr >= 2 && this.rand() < 0.55) {
+        if (this.rand() < 0.5) {
+          const m = Math.min(a.c, b.c) + 1 + Math.floor(this.rand() * (dc - 1));
+          spec = { kind: 'Z', axis: 'x', m };
+        } else {
+          const m = Math.min(a.r, b.r) + 1 + Math.floor(this.rand() * (dr - 1));
+          spec = { kind: 'Z', axis: 'y', m };
+        }
+      } else if (allowZig && this.rand() < 0.35) {
+        spec = { first: this.rand() < 0.5 ? 'v' : 'h' };
+      }
+      this.carvePath(a, b, spec);
+    }
+
+    connectRooms() {
+      const n = this.rooms.length;
+      if (n < 2) return;
+      const inTree = new Array(n).fill(false);
+      inTree[0] = true;
+      const edges = new Set();
+      for (let k = 1; k < n; k++) {
+        let bi = -1, bj = -1, bd = Infinity;
+        for (let i = 0; i < n; i++) {
+          if (!inTree[i]) continue;
+          for (let j = 0; j < n; j++) {
+            if (inTree[j]) continue;
+            const d = Math.abs(this.rooms[i].cx - this.rooms[j].cx) + Math.abs(this.rooms[i].cr - this.rooms[j].cr);
+            if (d < bd) { bd = d; bi = i; bj = j; }
+          }
+        }
+        if (bj < 0) break;
+        inTree[bj] = true;
+        const lo = Math.min(bi, bj), hi = Math.max(bi, bj);
+        edges.add(lo + '-' + hi);
+        this.connectPair(this.rooms[bi], this.rooms[bj], true);
+      }
+      // петли — чтобы было куда срезать и где спрятаться
+      const wantLoops = n >= 7 ? 2 : 1;
+      let added = 0, tries = 0;
+      while (added < wantLoops && tries < 90) {
+        tries++;
+        const i = Math.floor(this.rand() * n), j = Math.floor(this.rand() * n);
+        if (i === j) continue;
+        const lo = Math.min(i, j), hi = Math.max(i, j);
+        if (edges.has(lo + '-' + hi)) continue;
+        const d = Math.abs(this.rooms[lo].cx - this.rooms[hi].cx) + Math.abs(this.rooms[lo].cr - this.rooms[hi].cr);
+        if (d < 5 || d > 24) continue;
+        edges.add(lo + '-' + hi);
+        this.connectPair(this.rooms[lo], this.rooms[hi], true);
+        added++;
+      }
+    }
+
+    widenGalleries() {
+      const runs = [];
+      for (let r = 2; r < GH - 2; r++) {
+        let c = 2;
+        while (c < GW - 2) {
+          if (this.grid[r][c] === 0 && this.cellRoom[r][c] === -1) {
+            const c0 = c;
+            while (c < GW - 2 && this.grid[r][c] === 0 && this.cellRoom[r][c] === -1) c++;
+            if (c - c0 >= 5) runs.push({ dir: 'h', r, c0, c1: c - 1 });
+          } else c++;
+        }
+      }
+      for (let c = 2; c < GW - 2; c++) {
+        let r = 2;
+        while (r < GH - 2) {
+          if (this.grid[r][c] === 0 && this.cellRoom[r][c] === -1) {
+            const r0 = r;
+            while (r < GH - 2 && this.grid[r][c] === 0 && this.cellRoom[r][c] === -1) r++;
+            if (r - r0 >= 5) runs.push({ dir: 'v', c, r0, r1: r - 1 });
+          } else r++;
+        }
+      }
+      shuffle(runs, this.rand);
+      let made = 0;
+      for (const run of runs) {
+        if (made >= 2) break;
+        const len = run.dir === 'h' ? run.c1 - run.c0 + 1 : run.r1 - run.r0 + 1;
+        const segLen = Math.min(len, 4 + Math.floor(this.rand() * 3));
+        const off = Math.floor(this.rand() * (len - segLen + 1));
+        const side = this.rand() < 0.5 ? -1 : 1;
+        const cells = [];
+        if (run.dir === 'h') {
+          const rw = run.r + side;
+          if (rw < 1 || rw > GH - 2) continue;
+          for (let i = 0; i < segLen; i++) {
+            const c = run.c0 + off + i;
+            cells.push({ c, r: rw, src: { c, r: run.r } });
+          }
+        } else {
+          const cw = run.c + side;
+          if (cw < 1 || cw > GW - 2) continue;
+          for (let i = 0; i < segLen; i++) {
+            const r = run.r0 + off + i;
+            cells.push({ c: cw, r, src: { c: run.c, r } });
+          }
+        }
+        let ok = true;
+        for (const t of cells) {
+          if (!this.isInner(t.c, t.r) || this.grid[t.r][t.c] !== 1) { ok = false; break; }
+          for (const d of DIRS) {
+            const nc = t.c + d[0], nr = t.r + d[1];
+            if (nc === t.src.c && nr === t.src.r) continue;
+            if (this.grid[nr][nc] !== 1) { ok = false; break; }
+          }
+          if (!ok) break;
+        }
+        if (!ok) continue;
+        for (const t of cells) this.grid[t.r][t.c] = 0;
+        made++;
+      }
+    }
+
+    carveExitPassage() {
+      const dist = this.bfs(this.startCell);
+      const ring = [];
+      for (let c = 2; c <= GW - 3; c++) {
+        ring.push({ c, r: 1, side: 'n' });
+        ring.push({ c, r: GH - 2, side: 's' });
+      }
+      for (let r = 2; r <= GH - 3; r++) {
+        ring.push({ c: 1, r, side: 'w' });
+        ring.push({ c: GW - 2, r, side: 'e' });
+      }
+      let best = null;
+      for (const b of ring) {
+        if (this.grid[b.r][b.c] !== 1) continue;
+        let near = null, nm = 999;
+        for (let r = 1; r <= GH - 2; r++) {
+          for (let c = 1; c <= GW - 2; c++) {
+            if (this.grid[r][c] !== 0) continue;
+            const m = Math.abs(c - b.c) + Math.abs(r - b.r);
+            if (m < nm || (m === nm && this.rand() < 0.25)) { nm = m; near = { c, r }; }
+          }
+        }
+        if (!near) continue;
+        let score = dist[near.r][near.c] + nm * 0.6 + this.rand() * 1.5;
+        if (nm < 2) score -= 6;
+        if (dist[near.r][near.c] < 8) score -= 8;
+        if (!best || score > best.score) best = { b, near, score };
+      }
+      if (!best) {
+        this.exitCell = { c: GW - 2, r: GH - 2 };
+        this.exitSide = 'e';
+        return;
+      }
+      this.carvePath(best.near, best.b, { first: this.rand() < 0.5 ? 'v' : 'h' });
+      this.exitCell = { c: best.b.c, r: best.b.r };
+      this.exitSide = best.b.side;
+      this.cellRoom[this.exitCell.r][this.exitCell.c] = -2;
+      this.occupied.add(this.key(this.exitCell.c, this.exitCell.r));
+    }
+
+    carveAllAlcoves() {
+      for (const room of this.rooms) {
+        if (room.type === 'ritual') this.carveAlcoves(room, 4);
+        else if (room.type === 'crypt') this.carveAlcoves(room, 2);
+        else if (room.type === 'entry') this.carveAlcoves(room, 1);
+        else if (room.type === 'ossuary' || room.type === 'cistern') this.carveAlcoves(room, 2);
+        else this.carveAlcoves(room, 1);
+      }
+    }
+
+    carveAlcoves(room, maxN) {
+      const cands = [];
+      for (const cell of room.cells) {
+        for (const d of DIRS) {
+          const t = { c: cell.c + d[0], r: cell.r + d[1] };
+          if (!this.isInner(t.c, t.r)) continue;
+          if (this.grid[t.r][t.c] !== 1) continue;
+          let ok = true;
+          for (const d2 of DIRS) {
+            const nc = t.c + d2[0], nr = t.r + d2[1];
+            if (nc === cell.c && nr === cell.r) continue;
+            if (this.grid[nr][nc] !== 1) { ok = false; break; }
+          }
+          if (ok) cands.push({ src: { c: cell.c, r: cell.r }, cell: t, dx: d[0], dz: d[1] });
+        }
+      }
+      shuffle(cands, this.rand);
+      let made = 0;
+      for (const cand of cands) {
+        if (made >= maxN) break;
+        const t = cand.cell;
+        if (this.grid[t.r][t.c] !== 1) continue;
+        let ok = true;
+        for (const d2 of DIRS) {
+          const nc = t.c + d2[0], nr = t.r + d2[1];
+          if (nc === cand.src.c && nr === cand.src.r) continue;
+          if (this.grid[nr][nc] !== 1) { ok = false; break; }
+        }
+        if (!ok) continue;
+        this.grid[t.r][t.c] = 0;
+        this.cellRoom[t.r][t.c] = room.index;
+        room.cells.push({ c: t.c, r: t.r });
+        room.rects.push({ c0: t.c, r0: t.r, c1: t.c, r1: t.r });
+        room.alcoves.push(cand);
+        made++;
+      }
+    }
+
+    nicheTargetOk(t, src) {
+      for (const d of DIRS) {
+        const nc = t.c + d[0], nr = t.r + d[1];
+        if (nc === src.c && nr === src.r) continue;
+        if (nc < 0 || nr < 0 || nc >= GW || nr >= GH) return false;
+        if (this.grid[nr][nc] !== 1) return false;
+      }
+      return true;
+    }
+
+    nicheSecondCell(first, dir) {
+      const straight = [dir[0], dir[1]];
+      const turns = DIRS.filter((d) => !(d[0] === -dir[0] && d[1] === -dir[1]) && !(d[0] === dir[0] && d[1] === dir[1]));
+      const options = this.rand() < 0.6 ? [straight].concat(turns) : shuffle(turns.slice(), this.rand).concat([straight]);
+      for (const d of options) {
+        const t = { c: first.c + d[0], r: first.r + d[1] };
+        if (!this.isInner(t.c, t.r)) continue;
+        if (this.grid[t.r][t.c] !== 1) continue;
+        if (this.nicheTargetOk(t, first)) return t;
+      }
+      return null;
+    }
+
+    carveNiches(maxN) {
+      const cands = [];
+      for (let r = 2; r < GH - 2; r++) {
+        for (let c = 2; c < GW - 2; c++) {
+          if (this.grid[r][c] !== 0 || this.cellRoom[r][c] !== -1) continue;
+          if (this.exitCell && Math.abs(c - this.exitCell.c) + Math.abs(r - this.exitCell.r) <= 1) continue;
+          for (const d of DIRS) {
+            const t = { c: c + d[0], r: r + d[1] };
+            if (!this.isInner(t.c, t.r)) continue;
+            if (this.grid[t.r][t.c] !== 1) continue;
+            if (this.nicheTargetOk(t, { c, r })) cands.push({ src: { c, r }, t, d });
+          }
+        }
+      }
+      shuffle(cands, this.rand);
+      for (const cand of cands) {
+        if (this.niches.length >= maxN) break;
+        if (this.grid[cand.t.r][cand.t.c] !== 1) continue;
+        if (!this.nicheTargetOk(cand.t, cand.src)) continue;
+        let okNear = true;
+        for (const n of this.niches) {
+          for (const cell of n.cells) {
+            if (Math.abs(cell.c - cand.t.c) + Math.abs(cell.r - cand.t.r) < 3) { okNear = false; break; }
+          }
+          if (!okNear) break;
+        }
+        if (!okNear) continue;
+        const cells = [{ c: cand.t.c, r: cand.t.r }];
+        this.grid[cand.t.r][cand.t.c] = 0;
+        if (this.rand() < 0.35) {
+          const second = this.nicheSecondCell(cells[0], cand.d);
+          if (second) {
+            this.grid[second.r][second.c] = 0;
+            cells.push(second);
+          }
+        }
+        this.niches.push({ cells, src: cand.src, dir: cand.d });
+      }
     }
 
     // ---------------------------------------------------------- материалы
@@ -406,7 +865,6 @@
       this.wallB = new Builder('wall');
       this.floorB = new Builder('floor');
       this.ceilB = new Builder('ceiling');
-
       const S = CELL;
       for (let r = 0; r < GH; r++) {
         for (let c = 0; c < GW; c++) {
@@ -414,44 +872,47 @@
           const p = this.cellToWorld(c, r, 0);
           const x0 = p.x - S / 2, x1 = p.x + S / 2;
           const z0 = p.z - S / 2, z1 = p.z + S / 2;
+          const ri = this.cellRoom[r][c];
+          const room = ri >= 0 ? this.rooms[ri] : null;
+          const tint = TINTS[room ? room.type : 'corridor'] || TINTS.corridor;
 
-          // пол (2x2 повтора)
+          const fShade = 0.92 + this.rand() * 0.12;
+          const fc = [tint[0] * fShade, tint[1] * fShade, tint[2] * fShade];
+          const cc = [tint[0] * 0.86, tint[1] * 0.86, tint[2] * 0.86];
           this.floorB.addQuad(
             [x0, 0, z0], [x0, 0, z1], [x1, 0, z1], [x1, 0, z0],
-            [[0, 0], [0, 2], [2, 2], [2, 0]], [1, 1, 1]
+            [[0, 0], [0, 2], [2, 2], [2, 0]], fc
           );
-          // потолок
           this.ceilB.addQuad(
             [x0, WALL_H, z0], [x1, WALL_H, z0], [x1, WALL_H, z1], [x0, WALL_H, z1],
-            [[0, 0], [2, 0], [2, 2], [0, 2]], [1, 1, 1]
+            [[0, 0], [2, 0], [2, 2], [0, 2]], cc
           );
 
-          // стены: где сосед — стена.
-          // Порядок вершин — против часовой стрелки со стороны комнаты,
-          // иначе FrontSide отсекает стены как обратные.
+          // стены: где сосед — стена (порядок вершин против часовой стрелки со стороны комнаты)
           const tone = 0.86 + this.rand() * 0.2;
+          const wc = [tint[0] * tone, tint[1] * tone, tint[2] * tone];
           if (this.isWall(c + 1, r)) {
             this.wallB.addQuad(
               [x1, 0, z0], [x1, 0, z1], [x1, WALL_H, z1], [x1, WALL_H, z0],
-              [[0, 0], [2, 0], [2, 1.8], [0, 1.8]], [tone, tone, tone]
+              [[0, 0], [2, 0], [2, 1.8], [0, 1.8]], wc
             );
           }
           if (this.isWall(c - 1, r)) {
             this.wallB.addQuad(
               [x0, 0, z1], [x0, 0, z0], [x0, WALL_H, z0], [x0, WALL_H, z1],
-              [[0, 0], [2, 0], [2, 1.8], [0, 1.8]], [tone, tone, tone]
+              [[0, 0], [2, 0], [2, 1.8], [0, 1.8]], wc
             );
           }
           if (this.isWall(c, r + 1)) {
             this.wallB.addQuad(
               [x1, 0, z1], [x0, 0, z1], [x0, WALL_H, z1], [x1, WALL_H, z1],
-              [[0, 0], [2, 0], [2, 1.8], [0, 1.8]], [tone, tone, tone]
+              [[0, 0], [2, 0], [2, 1.8], [0, 1.8]], wc
             );
           }
           if (this.isWall(c, r - 1)) {
             this.wallB.addQuad(
               [x0, 0, z0], [x1, 0, z0], [x1, WALL_H, z0], [x0, WALL_H, z0],
-              [[0, 0], [2, 0], [2, 1.8], [0, 1.8]], [tone, tone, tone]
+              [[0, 0], [2, 0], [2, 1.8], [0, 1.8]], wc
             );
           }
         }
@@ -467,87 +928,541 @@
       return out;
     }
 
-    // ---------------------------------------------------------- декор залов
-    buildRooms() {
+    roomCenterCell(room) {
+      let best = room.cells[0], bd = Infinity;
+      for (const cell of room.cells) {
+        const d = Math.abs(cell.c - room.cx) + Math.abs(cell.r - room.cr);
+        if (d < bd) { bd = d; best = cell; }
+      }
+      return best;
+    }
+
+    roomFaces(room) {
+      const out = [];
+      for (const cell of room.cells) {
+        for (const d of DIRS) {
+          if (this.isWall(cell.c + d[0], cell.r + d[1])) {
+            out.push({ c: cell.c, r: cell.r, dx: d[0], dz: d[1], side: SIDE_NAME[d[0] + ',' + d[1]] });
+          }
+        }
+      }
+      return out;
+    }
+
+    // точка у стены: inset — расстояние от плоскости стены
+    faceWorld(face, inset) {
+      const p = this.cellToWorld(face.c, face.r, 0);
+      const k = inset === undefined ? 0.2 : inset;
+      return { x: p.x + face.dx * (CELL / 2 - k), z: p.z + face.dz * (CELL / 2 - k), px: p.x, pz: p.z };
+    }
+
+    nearCandle(x, z, dist) {
+      for (const c of this.candles) {
+        if (Math.hypot(c.x - x, c.z - z) < dist) return true;
+      }
+      return false;
+    }
+
+    addWallCandle(face, power) {
+      const p = this.faceWorld(face, 0.2);
+      this.addCandle(p.x, 0, p.z, face, power || 1.0);
+      this.decoratedWalls.add(this.faceKey(face.c, face.r, face.side));
+    }
+
+    addBannerOnFace(face) {
+      const p = this.cellToWorld(face.c, face.r, 0);
+      const wx = p.x + face.dx * (CELL / 2), wz = p.z + face.dz * (CELL / 2);
+      this.addBanner(wx, wz, face, p);
+      this.decoratedWalls.add(this.faceKey(face.c, face.r, face.side));
+    }
+
+    // ---------------------------------------------------------- убранство залов
+    buildDecor() {
       this.stoneB = new Builder('prop');
       this.woodB = new Builder('prop');
       this.clothB = new Builder('prop');
       this.metalB = new Builder('prop');
       this.boneB = new Builder('prop');
       this.candleB = new Builder('prop');
-
-      const ritual = this.rooms[0];
-      const rp = this.cellToWorld((ritual.c0 + ritual.c1) / 2, (ritual.r0 + ritual.r1) / 2, 0);
-
-      // алтарь
-      this.stoneB.addBox(rp.x, 0.48, rp.z, 1.5, 0.96, 0.95, { uvScale: 1.1, color: [0.9, 0.88, 0.82] });
-      this.stoneB.addBox(rp.x, 1.02, rp.z, 1.7, 0.12, 1.15, { uvScale: 1.1, color: [1, 0.98, 0.9] });
-      this.addCollider(rp.x, rp.z, 1.7, 1.15);
-
-      // колонны по углам зала
-      for (const [dc, dr] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) {
-        const p = this.cellToWorld((ritual.c0 + ritual.c1) / 2 + dc * 1.7, (ritual.r0 + ritual.r1) / 2 + dr * 1.7, 0);
-        this.stoneB.addBox(p.x, WALL_H / 2, p.z, 0.55, WALL_H, 0.55, { uvScale: 1.0, color: [0.82, 0.8, 0.74] });
-        this.stoneB.addBox(p.x, WALL_H - 0.18, p.z, 0.8, 0.36, 0.8, { uvScale: 1.0, color: [0.9, 0.88, 0.8] });
-        this.addCollider(p.x, p.z, 0.8, 0.8);
-      }
-
-      // свечи вокруг алтаря
-      const candleRing = 6;
-      for (let i = 0; i < candleRing; i++) {
-        const a = (i / candleRing) * Math.PI * 2 + 0.3;
-        const cx = rp.x + Math.cos(a) * 2.1;
-        const cz = rp.z + Math.sin(a) * 2.1;
-        this.addCandle(cx, 0.0, cz, null, 1.15);
-      }
-
-      // кости и кровь
-      for (let i = 0; i < 9; i++) {
-        const a = this.rand() * Math.PI * 2;
-        const d = 1.2 + this.rand() * 2.8;
-        this.addBonePile(rp.x + Math.cos(a) * d, rp.z + Math.sin(a) * d);
-      }
-      this.addBloodDecal(rp.x + 0.4, rp.z - 0.9, 1.4);
-      this.addBloodDecal(rp.x - 1.1, rp.z + 0.6, 1.0);
-
-      // цепи под потолком
-      for (let i = 0; i < 5; i++) {
-        const cx = rp.x + (this.rand() - 0.5) * 4.6;
-        const cz = rp.z + (this.rand() - 0.5) * 4.6;
-        const len = 0.7 + this.rand() * 1.1;
-        this.metalB.addBox(cx, WALL_H - len / 2, cz, 0.035, len, 0.035, { uvScale: 0.6, color: [0.7, 0.7, 0.72] });
-        this.metalB.addBox(cx, WALL_H - len - 0.12, cz, 0.22, 0.22, 0.22, { uvScale: 0.5, color: [0.6, 0.6, 0.62] });
-      }
-
-      // склепы: саркофаги у стен
-      for (let i = 1; i < this.rooms.length; i++) {
-        const room = this.rooms[i];
-        const cc = Math.round((room.c0 + room.c1) / 2);
-        const cr = Math.round((room.r0 + room.r1) / 2);
-        const center = this.cellToWorld(cc, cr, 0);
-        for (let k = 0; k < 3; k++) {
-          const a = this.rand() * Math.PI * 2;
-          const rad = 1.6 + this.rand() * 1.6;
-          const px = center.x + Math.cos(a) * rad;
-          const pz = center.z + Math.sin(a) * rad;
-          const cell = this.worldToCell(px, pz);
-          if (this.isWall(cell.c, cell.r)) continue;
-          this.addSarcophagus(px, pz, this.rand() * Math.PI * 2);
-        }
-        // свеча в центре склепа
-        this.addCandle(center.x, 0, center.z, null, 1.0);
+      this.decoratedWalls = new Set();
+      for (const room of this.rooms) {
+        if (room.type === 'ritual') this.decorRitual(room);
+        else if (room.type === 'crypt') this.decorCrypt(room);
+        else if (room.type === 'ossuary') this.decorOssuary(room);
+        else if (room.type === 'cistern') this.decorCistern(room);
+        else if (room.type === 'cell') this.decorCell(room);
+        else if (room.type === 'shrine') this.decorShrine(room);
+        else if (room.type === 'entry') this.decorEntry(room);
       }
     }
 
+    decorRitual(room) {
+      const cc = this.roomCenterCell(room);
+      const c = this.cellToWorld(cc.c, cc.r, 0);
+      room.center = { x: c.x, z: c.z, c: cc.c, r: cc.r };
+
+      // алтарь
+      this.stoneB.addBox(c.x, 0.48, c.z, 1.7, 0.96, 1.1, { uvScale: 1.1, color: [0.9, 0.88, 0.82] });
+      this.stoneB.addBox(c.x, 1.02, c.z, 1.9, 0.12, 1.3, { uvScale: 1.1, color: [1, 0.98, 0.9] });
+      this.addCollider(c.x, c.z, 1.9, 1.3);
+      this.occupied.add(this.key(cc.c, cc.r));
+
+      // колонны в углах зала
+      const corners = [
+        { c: room.bbox.c0, r: room.bbox.r0, sx: -1, sz: -1 },
+        { c: room.bbox.c1, r: room.bbox.r0, sx: 1, sz: -1 },
+        { c: room.bbox.c0, r: room.bbox.r1, sx: -1, sz: 1 },
+        { c: room.bbox.c1, r: room.bbox.r1, sx: 1, sz: 1 },
+      ];
+      const usedPillars = new Set();
+      for (const corner of corners) {
+        let bestCell = null, bd = Infinity;
+        for (const cell of room.cells) {
+          const d = Math.abs(cell.c - corner.c) + Math.abs(cell.r - corner.r);
+          if (d < bd) { bd = d; bestCell = cell; }
+        }
+        if (!bestCell) continue;
+        const k = bestCell.c + ',' + bestCell.r;
+        if (usedPillars.has(k)) continue;
+        usedPillars.add(k);
+        const pc = this.cellToWorld(bestCell.c, bestCell.r, 0);
+        const px = pc.x + corner.sx * 0.9;
+        const pz = pc.z + corner.sz * 0.9;
+        this.stoneB.addBox(px, 0.15, pz, 0.72, 0.3, 0.72, { uvScale: 0.9, color: [0.8, 0.78, 0.72] });
+        this.stoneB.addBox(px, WALL_H / 2, pz, 0.5, WALL_H, 0.5, { uvScale: 1.0, color: [0.82, 0.8, 0.74] });
+        this.stoneB.addBox(px, WALL_H - 0.14, pz, 0.74, 0.28, 0.74, { uvScale: 0.9, color: [0.9, 0.88, 0.8] });
+        this.addCollider(px, pz, 0.66, 0.66);
+      }
+
+      // свечи вокруг алтаря
+      for (let i = 0; i < 6; i++) {
+        const a = (i / 6) * Math.PI * 2 + 0.3;
+        const cx = c.x + Math.cos(a) * 2.5;
+        const cz = c.z + Math.sin(a) * 2.5;
+        const cell = this.worldToCell(cx, cz);
+        if (this.cellRoom[cell.r] && this.cellRoom[cell.r][cell.c] === room.index) this.addCandle(cx, 0, cz, null, 1.2);
+      }
+
+      // цепи под потолком
+      for (let i = 0; i < 5; i++) {
+        const cell = room.cells[Math.floor(this.rand() * room.cells.length)];
+        if (cell.c === cc.c && cell.r === cc.r) continue;
+        const p = this.cellToWorld(cell.c, cell.r, 0);
+        const cx = p.x + (this.rand() - 0.5) * 1.6;
+        const cz = p.z + (this.rand() - 0.5) * 1.6;
+        const len = 0.7 + this.rand() * 1.0;
+        this.metalB.addBox(cx, WALL_H - len / 2, cz, 0.035, len, 0.035, { uvScale: 0.6, color: [0.7, 0.7, 0.72] });
+        this.metalB.addBox(cx, WALL_H - len - 0.1, cz, 0.2, 0.2, 0.2, { uvScale: 0.5, color: [0.6, 0.6, 0.62] });
+      }
+
+      // кости и кровь
+      this.addBonePile(c.x + 1.8, c.z + 0.9);
+      this.addBonePile(c.x - 1.7, c.z - 1.1);
+      this.addBonePile(c.x - 0.4, c.z + 2.1);
+      this.addBonePile(c.x + 2.2, c.z - 1.9);
+      this.addBloodDecal(c.x + 0.5, c.z + 1.2, 1.5);
+      this.addBloodDecal(c.x - 1.3, c.z - 0.5, 1.1);
+      this.addBloodDecal(c.x + 1.2, c.z - 1.6, 0.9);
+
+      // знамёна и настенные свечи
+      const faces = shuffle(this.roomFaces(room), this.rand);
+      let banners = 0, wallCandles = 0;
+      for (const f of faces) {
+        if (banners >= 4) break;
+        if (this.decoratedWalls.has(this.faceKey(f.c, f.r, f.side))) continue;
+        this.addBannerOnFace(f);
+        banners++;
+      }
+      for (const f of faces) {
+        if (wallCandles >= 4) break;
+        if (this.decoratedWalls.has(this.faceKey(f.c, f.r, f.side))) continue;
+        const p = this.faceWorld(f, 0.2);
+        if (this.nearCandle(p.x, p.z, 4.0)) continue;
+        this.addWallCandle(f, 1.1);
+        wallCandles++;
+      }
+    }
+
+    addSarcophagusOnFace(face) {
+      const alongX = face.dz !== 0;
+      const sx = alongX ? 2.05 : 0.9;
+      const sz = alongX ? 0.9 : 2.05;
+      const depth = alongX ? sz : sx;
+      const p = this.faceWorld(face, depth / 2 + 0.04);
+      const x = p.x, z = p.z;
+      this.stoneB.addBox(x, 0.38, z, sx, 0.76, sz, { uvScale: 1.2, color: [0.86, 0.84, 0.78] });
+      this.stoneB.addBox(x, 0.83, z, sx + 0.1, 0.14, sz + 0.1, { uvScale: 1.2, color: [0.95, 0.93, 0.84] });
+      const off = (this.rand() - 0.5) * 0.12;
+      this.stoneB.addBox(x + (alongX ? 0 : off), 0.93, z + (alongX ? off : 0), sx * 0.84, 0.08, sz * 0.84, { uvScale: 1.0, color: [0.8, 0.78, 0.7] });
+      this.addCollider(x, z, sx, sz);
+    }
+
+    addPedestal(x, z, room) {
+      this.stoneB.addBox(x, 0.06, z, 0.66, 0.12, 0.66, { uvScale: 0.8, color: [0.82, 0.8, 0.74] });
+      this.stoneB.addBox(x, 0.48, z, 0.42, 0.72, 0.42, { uvScale: 0.9, color: [0.88, 0.86, 0.78] });
+      this.stoneB.addBox(x, 0.94, z, 0.68, 0.12, 0.68, { uvScale: 0.8, color: [0.96, 0.94, 0.86] });
+      this.addCollider(x, z, 0.68, 0.68);
+      const cxp = x + 0.64, czp = z + 0.08;
+      const cell = this.worldToCell(cxp, czp);
+      if (this.cellRoom[cell.r] && this.cellRoom[cell.r][cell.c] === room.index) {
+        this.addCandle(cxp, 0, czp, null, 1.1);
+      }
+    }
+
+    decorCrypt(room) {
+      const cc = this.roomCenterCell(room);
+      const c = this.cellToWorld(cc.c, cc.r, 0);
+      room.center = { x: c.x, z: c.z, c: cc.c, r: cc.r };
+      const faces = shuffle(this.roomFaces(room), this.rand);
+
+      // саркофаги вдоль стен
+      const wantSarc = (room.bbox.c1 - room.bbox.c0 >= 3 || room.bbox.r1 - room.bbox.r0 >= 3) ? 4 : 3;
+      const chosen = [];
+      for (const f of faces) {
+        if (chosen.length >= wantSarc) break;
+        if (f.c === cc.c && f.r === cc.r) continue;
+        if (this.occupied.has(this.key(f.c, f.r))) continue;
+        if (chosen.some((ch) => ch.c === f.c && ch.r === f.r)) continue;
+        if (chosen.some((ch) => ch.side === f.side && Math.abs(ch.c - f.c) + Math.abs(ch.r - f.r) < 2)) continue;
+        chosen.push(f);
+      }
+      for (const f of chosen) {
+        const k = this.key(f.c, f.r);
+        if (this.occupied.has(k)) continue;
+        this.addSarcophagusOnFace(f);
+        this.occupied.add(k);
+        this.decoratedWalls.add(this.faceKey(f.c, f.r, f.side));
+      }
+
+      // пьедестал под печать
+      const signs = shuffle([[1, 1], [1, -1], [-1, 1], [-1, -1]], this.rand);
+      for (const s of signs) {
+        const px = c.x + s[0] * 0.62, pz = c.z + s[1] * 0.62;
+        const cell = this.worldToCell(px, pz);
+        if (this.cellRoom[cell.r] && this.cellRoom[cell.r][cell.c] === room.index && !this.isWall(cell.c, cell.r)) {
+          room.pedestal = { x: px, z: pz };
+          break;
+        }
+      }
+      if (!room.pedestal) room.pedestal = { x: c.x, z: c.z };
+      this.addPedestal(room.pedestal.x, room.pedestal.z, room);
+      this.occupied.add(this.key(cc.c, cc.r));
+
+      // свечи, знамя, кости
+      let wc = 0, bn = 0;
+      for (const f of faces) {
+        if (wc >= 2) break;
+        if (this.decoratedWalls.has(this.faceKey(f.c, f.r, f.side))) continue;
+        const p = this.faceWorld(f, 0.2);
+        if (this.nearCandle(p.x, p.z, 4.0)) continue;
+        this.addWallCandle(f, 1.0);
+        wc++;
+      }
+      for (const f of faces) {
+        if (bn >= 1) break;
+        if (this.decoratedWalls.has(this.faceKey(f.c, f.r, f.side))) continue;
+        this.addBannerOnFace(f);
+        bn++;
+      }
+      this.addBonePile(c.x + 1.4, c.z - 1.5);
+      this.addBonePile(c.x - 1.6, c.z + 1.2);
+      this.addPuddle(c.x + 0.8, c.z + 1.1, 0.7, 0x7c8ea0, 0.5);
+    }
+
+    decorOssuary(room) {
+      const faces = shuffle(this.roomFaces(room), this.rand);
+      let shelves = 0;
+      for (const f of faces) {
+        if (shelves >= 5) break;
+        const k = this.faceKey(f.c, f.r, f.side);
+        if (this.decoratedWalls.has(k)) continue;
+        const p = this.faceWorld(f, 0.2);
+        const alongX = f.dz !== 0;
+        const w = 1.6, d = 0.32;
+        this.stoneB.addBox(p.x, 0.78, p.z, alongX ? w : d, 0.08, alongX ? d : w, { uvScale: 0.7, color: [0.62, 0.58, 0.5] });
+        this.stoneB.addBox(p.x, 1.28, p.z, alongX ? w : d, 0.08, alongX ? d : w, { uvScale: 0.7, color: [0.58, 0.54, 0.47] });
+        for (let row = 0; row < 2; row++) {
+          const yy = row === 0 ? 0.9 : 1.4;
+          for (let i = 0; i < 3; i++) {
+            const t = (i - 1) * 0.48 + (this.rand() - 0.5) * 0.1;
+            const bx = p.x + (alongX ? t : 0);
+            const bz = p.z + (alongX ? 0 : t);
+            this.boneB.addBox(bx, yy, bz, alongX ? 0.3 : 0.16, 0.16, alongX ? 0.16 : 0.3, { uvScale: 0.4, color: [0.9, 0.88, 0.76] });
+            if (this.rand() < 0.5) {
+              const skull = new THREE.Mesh(
+                ensureAttrs(new THREE.IcosahedronGeometry(0.11, 0), [0.92, 0.9, 0.78]),
+                this.materials.bone
+              );
+              skull.position.set(bx + (alongX ? 0.1 : 0), yy + 0.09, bz + (alongX ? 0 : 0.1));
+              skull.rotation.set(this.rand() * 2, this.rand() * 2, 0);
+              this.group.add(skull);
+            }
+          }
+        }
+        this.decoratedWalls.add(k);
+        this.occupied.add(this.key(f.c, f.r));
+        shelves++;
+      }
+      const cc = this.roomCenterCell(room);
+      const c = this.cellToWorld(cc.c, cc.r, 0);
+      this.addBonePile(c.x + 0.5, c.z - 0.4);
+      this.addBonePile(c.x - 0.9, c.z + 0.6);
+      let wc = 0;
+      for (const f of faces) {
+        if (wc >= 2) break;
+        if (this.decoratedWalls.has(this.faceKey(f.c, f.r, f.side))) continue;
+        const p = this.faceWorld(f, 0.2);
+        if (this.nearCandle(p.x, p.z, 4.0)) continue;
+        this.addWallCandle(f, 1.0);
+        wc++;
+      }
+      this.addBloodDecal(c.x - 0.3, c.z - 0.8, 1.0);
+    }
+
+    addWater(room) {
+      const pos = [], uv = [], idx = [];
+      for (const cell of room.cells) {
+        const p = this.cellToWorld(cell.c, cell.r, 0);
+        const x0 = p.x - CELL / 2, x1 = p.x + CELL / 2;
+        const z0 = p.z - CELL / 2, z1 = p.z + CELL / 2;
+        const b = pos.length / 3;
+        pos.push(x0, 0.022, z0, x0, 0.022, z1, x1, 0.022, z1, x1, 0.022, z0);
+        uv.push(0, 0, 0, 1, 1, 1, 1, 0);
+        idx.push(b, b + 1, b + 2, b, b + 2, b + 3);
+      }
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+      geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+      geo.setIndex(idx);
+      const mat = new THREE.MeshBasicMaterial({
+        map: this.tex.puddle, color: 0x3c6a72, transparent: true, opacity: 0.46,
+        depthWrite: false, side: THREE.DoubleSide,
+        polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1,
+      });
+      const mesh = new THREE.Mesh(geo, mat);
+      this.group.add(mesh);
+    }
+
+    decorCistern(room) {
+      const cc = this.roomCenterCell(room);
+      const c = this.cellToWorld(cc.c, cc.r, 0);
+      room.center = { x: c.x, z: c.z, c: cc.c, r: cc.r };
+      this.addWater(room);
+
+      // подтопленные колонны по углам
+      const corners = [
+        { c: room.bbox.c0, r: room.bbox.r0 }, { c: room.bbox.c1, r: room.bbox.r0 },
+        { c: room.bbox.c0, r: room.bbox.r1 }, { c: room.bbox.c1, r: room.bbox.r1 },
+      ];
+      const used = new Set();
+      for (const corner of corners) {
+        let bestCell = null, bd = Infinity;
+        for (const cell of room.cells) {
+          const d = Math.abs(cell.c - corner.c) + Math.abs(cell.r - corner.r);
+          if (d < bd) { bd = d; bestCell = cell; }
+        }
+        if (!bestCell) continue;
+        const k = bestCell.c + ',' + bestCell.r;
+        if (used.has(k)) continue;
+        used.add(k);
+        const p = this.cellToWorld(bestCell.c, bestCell.r, 0);
+        const h = 1.0 + this.rand() * 1.1;
+        const ox = bestCell.c < room.cx ? -0.8 : 0.8;
+        const oz = bestCell.r < room.cr ? -0.8 : 0.8;
+        this.stoneB.addBox(p.x + ox, h / 2, p.z + oz, 0.6, h, 0.6, { uvScale: 0.9, color: [0.7, 0.76, 0.78] });
+        this.stoneB.addBox(p.x + ox, h + 0.08, p.z + oz, 0.74, 0.16, 0.74, { uvScale: 0.8, color: [0.76, 0.8, 0.8] });
+        this.addCollider(p.x + ox, p.z + oz, 0.66, 0.66);
+      }
+
+      for (let i = 0; i < 3; i++) {
+        const cell = room.cells[Math.floor(this.rand() * room.cells.length)];
+        const p = this.cellToWorld(cell.c, cell.r, 0);
+        this.addPuddle(p.x + (this.rand() - 0.5) * 1.2, p.z + (this.rand() - 0.5) * 1.2, 1.0, 0x4d7c84, 0.5);
+      }
+      const faces = shuffle(this.roomFaces(room), this.rand);
+      let wc = 0, bn = 0;
+      for (const f of faces) {
+        if (wc >= 2) break;
+        if (this.decoratedWalls.has(this.faceKey(f.c, f.r, f.side))) continue;
+        const p = this.faceWorld(f, 0.2);
+        if (this.nearCandle(p.x, p.z, 4.0)) continue;
+        this.addWallCandle(f, 1.0);
+        wc++;
+      }
+      for (const f of faces) {
+        if (bn >= 1) break;
+        if (this.decoratedWalls.has(this.faceKey(f.c, f.r, f.side))) continue;
+        this.addBannerOnFace(f);
+        bn++;
+      }
+    }
+
+    decorCell(room) {
+      const faces = shuffle(this.roomFaces(room), this.rand);
+      let placed = 0;
+      for (const f of faces) {
+        if (placed >= 3) break;
+        const k = this.key(f.c, f.r);
+        if (this.occupied.has(k)) continue;
+        const alongX = f.dz !== 0;
+        const p = this.faceWorld(f, 0.36);
+        if (this.rand() < 0.55) {
+          const sx = alongX ? 1.0 : 0.62, sz = alongX ? 0.62 : 1.0;
+          this.woodB.addBox(p.x, 0.32, p.z, sx, 0.64, sz, { uvScale: 0.7, color: [0.9, 0.85, 0.75] });
+          this.woodB.addBox(p.x, 0.68, p.z, sx + 0.06, 0.08, sz + 0.06, { uvScale: 0.7, color: [1, 0.95, 0.85] });
+          this.addCollider(p.x, p.z, sx + 0.06, sz + 0.06);
+        } else {
+          const barrel = new THREE.Mesh(
+            ensureAttrs(new THREE.CylinderGeometry(0.3, 0.32, 0.85, 8, 1), [0.95, 0.9, 0.8]),
+            this.materials.wood
+          );
+          barrel.position.set(p.x, 0.43, p.z);
+          this.group.add(barrel);
+          this.addCollider(p.x, p.z, 0.62, 0.62);
+        }
+        this.occupied.add(k);
+        this.decoratedWalls.add(this.faceKey(f.c, f.r, f.side));
+        placed++;
+      }
+      for (const f of faces) {
+        if (this.decoratedWalls.has(this.faceKey(f.c, f.r, f.side))) continue;
+        const p = this.faceWorld(f, 0.2);
+        if (this.nearCandle(p.x, p.z, 4.0)) continue;
+        this.addWallCandle(f, 0.9);
+        break;
+      }
+    }
+
+    decorShrine(room) {
+      const cc = this.roomCenterCell(room);
+      const c = this.cellToWorld(cc.c, cc.r, 0);
+      const faces = shuffle(this.roomFaces(room), this.rand);
+      const f = faces[0];
+      if (f) {
+        const p = this.faceWorld(f, 0.62);
+        const alongX = f.dz !== 0;
+        const sx = alongX ? 1.5 : 0.8, sz = alongX ? 0.8 : 1.5;
+        this.stoneB.addBox(p.x, 0.45, p.z, sx, 0.9, sz, { uvScale: 1.0, color: [0.86, 0.84, 0.78] });
+        this.stoneB.addBox(p.x, 0.96, p.z, sx + 0.12, 0.1, sz + 0.12, { uvScale: 1.0, color: [0.96, 0.94, 0.86] });
+        this.addCollider(p.x, p.z, sx + 0.12, sz + 0.12);
+        this.decoratedWalls.add(this.faceKey(f.c, f.r, f.side));
+        const ox = alongX ? 0.86 : 0, oz = alongX ? 0 : 0.86;
+        this.addCandle(p.x + ox, 0, p.z + oz, null, 1.1);
+        this.addCandle(p.x - ox, 0, p.z - oz, null, 1.1);
+      }
+      this.addSigil(c.x, c.z, 2.8);
+      this.addBonePile(c.x + 1.2, c.z + 1.0);
+      let wc = 0;
+      for (const ff of faces) {
+        if (wc >= 2) break;
+        if (this.decoratedWalls.has(this.faceKey(ff.c, ff.r, ff.side))) continue;
+        const p = this.faceWorld(ff, 0.2);
+        if (this.nearCandle(p.x, p.z, 3.6)) continue;
+        this.addWallCandle(ff, 0.9);
+        wc++;
+      }
+    }
+
+    decorEntry(room) {
+      const cc = this.roomCenterCell(room);
+      const c = this.cellToWorld(cc.c, cc.r, 0);
+      room.center = { x: c.x, z: c.z, c: cc.c, r: cc.r };
+      if (room.alcoves.length) {
+        const al = room.alcoves[0];
+        this.addEntryStairs(room, al);
+        this.occupied.add(this.key(al.cell.c, al.cell.r));
+        for (const d of DIRS) {
+          if (this.isWall(al.cell.c + d[0], al.cell.r + d[1])) {
+            this.decoratedWalls.add(this.faceKey(al.cell.c, al.cell.r, SIDE_NAME[d[0] + ',' + d[1]]));
+          }
+        }
+      } else {
+        const faces0 = shuffle(this.roomFaces(room), this.rand);
+        if (faces0.length) this.addWallDoor(faces0[0]);
+      }
+      const faces = shuffle(this.roomFaces(room), this.rand);
+      let wc = 0, bn = 0;
+      for (const f of faces) {
+        if (wc >= 1) break;
+        if (this.decoratedWalls.has(this.faceKey(f.c, f.r, f.side))) continue;
+        const p = this.faceWorld(f, 0.2);
+        if (this.nearCandle(p.x, p.z, 3.5)) continue;
+        this.addWallCandle(f, 1.0);
+        wc++;
+      }
+      for (const f of faces) {
+        if (bn >= 1) break;
+        if (this.decoratedWalls.has(this.faceKey(f.c, f.r, f.side))) continue;
+        this.addBannerOnFace(f);
+        bn++;
+      }
+    }
+
+    addWallDoor(face) {
+      const p = this.faceWorld(face, 0.03);
+      const alongX = face.dz !== 0;
+      const door = new THREE.Mesh(new THREE.PlaneGeometry(1.4, 1.9), new THREE.MeshBasicMaterial({ color: 0x050404 }));
+      door.position.set(p.x, 1.0, p.z);
+      door.rotation.y = Math.atan2(-face.dx, -face.dz);
+      this.group.add(door);
+      this.stoneB.addBox(p.x, 2.04, p.z, alongX ? 1.75 : 0.26, 0.24, alongX ? 0.26 : 1.75, { uvScale: 0.8, color: [0.8, 0.78, 0.72] });
+      this.decoratedWalls.add(this.faceKey(face.c, face.r, face.side));
+    }
+
+    // Лестница наверх в приделе прихожей: туда, откуда я пришёл.
+    addEntryStairs(room, alcove) {
+      const t = alcove.cell, dx = alcove.dx, dz = alcove.dz;
+      const q = this.cellToWorld(t.c, t.r, 0);
+      const wallX = q.x + dx * (CELL / 2), wallZ = q.z + dz * (CELL / 2);
+      const alongX = dz !== 0;
+      const steps = [
+        { top: 1.05, d0: 0.06, d1: 0.5 },
+        { top: 0.7, d0: 0.5, d1: 0.94 },
+        { top: 0.35, d0: 0.94, d1: 1.38 },
+      ];
+      for (const s of steps) {
+        const mid = (s.d0 + s.d1) / 2;
+        const cx = wallX - dx * mid, cz = wallZ - dz * mid;
+        const sx = alongX ? 2.0 : (s.d1 - s.d0);
+        const sz = alongX ? (s.d1 - s.d0) : 2.0;
+        this.stoneB.addBox(cx, s.top / 2, cz, sx, s.top, sz, { uvScale: 0.9, color: [0.74, 0.7, 0.62] });
+      }
+      const doorY = 1.05, doorH = 1.6;
+      const door = new THREE.Mesh(
+        new THREE.PlaneGeometry(1.5, doorH),
+        new THREE.MeshBasicMaterial({ color: 0x050404 })
+      );
+      door.position.set(wallX - dx * 0.03, doorY + doorH / 2, wallZ - dz * 0.03);
+      door.rotation.y = Math.atan2(-dx, -dz);
+      this.group.add(door);
+      // каменная рама на стене
+      const frameC = [0.8, 0.78, 0.72];
+      const fx = wallX - dx * 0.14, fz = wallZ - dz * 0.14;
+      const postH = doorH + 0.3;
+      const postY = doorY + postH / 2;
+      const lintelY = doorY + doorH + 0.1;
+      if (alongX) {
+        this.stoneB.addBox(fx - 0.84, postY, fz, 0.24, postH, 0.28, { uvScale: 0.8, color: frameC });
+        this.stoneB.addBox(fx + 0.84, postY, fz, 0.24, postH, 0.28, { uvScale: 0.8, color: frameC });
+        this.stoneB.addBox(fx, lintelY, fz, 1.92, 0.26, 0.32, { uvScale: 0.8, color: frameC });
+      } else {
+        this.stoneB.addBox(fx, postY, fz - 0.84, 0.28, postH, 0.24, { uvScale: 0.8, color: frameC });
+        this.stoneB.addBox(fx, postY, fz + 0.84, 0.28, postH, 0.24, { uvScale: 0.8, color: frameC });
+        this.stoneB.addBox(fx, lintelY, fz, 0.32, 0.26, 1.92, { uvScale: 0.8, color: frameC });
+      }
+      // ступени не дают пройти сквозь себя
+      const cx = wallX - dx * 0.72, cz = wallZ - dz * 0.72;
+      this.addCollider(cx, cz, alongX ? 2.0 : 1.45, alongX ? 1.45 : 2.0);
+    }
+
+    // ---------------------------------------------------------- реквизит-примитивы
     addSarcophagus(x, z, yaw) {
-      // повёрнутый саркофаг: строим как бокс с осями вдоль и поперёк
       const along = Math.abs(Math.cos(yaw)) > 0.5;
       const sx = along ? 2.05 : 0.9;
       const sz = along ? 0.9 : 2.05;
       this.stoneB.addBox(x, 0.38, z, sx, 0.76, sz, { uvScale: 1.2, color: [0.86, 0.84, 0.78] });
       this.stoneB.addBox(x, 0.83, z, sx + 0.1, 0.14, sz + 0.1, { uvScale: 1.2, color: [0.95, 0.93, 0.84] });
       this.addCollider(x, z, sx, sz);
-      // маленькая костяная кучка рядом
       if (this.rand() < 0.5) this.addBonePile(x + (sx / 2 + 0.35), z + 0.2);
     }
 
@@ -572,7 +1487,6 @@
       const px = x, pz = z;
       let topY = cy + 0.2;
       if (wallNormal) {
-        // настенная свеча-держатель
         this.stoneB.addBox(px, 1.42, pz, 0.22, 0.08, 0.22, { uvScale: 0.5, color: [0.8, 0.78, 0.72] });
         topY = 1.62;
       }
@@ -580,99 +1494,6 @@
       this.candles.push({ x: px, y: topY + 0.02, z: pz, power: power || 1.0 });
       this.flameDefs = this.flameDefs || [];
       this.flameDefs.push({ x: px, y: topY + 0.12, z: pz, phase: this.rand() * 100, scale: 0.32 + this.rand() * 0.1 });
-    }
-
-    // ---------------------------------------------------------- реквизит
-    placeProps() {
-      const cells = [];
-      for (let r = 1; r < GH - 1; r++) {
-        for (let c = 1; c < GW - 1; c++) {
-          if (this.grid[r][c] === 0) cells.push({ c, r });
-        }
-      }
-      shuffle(cells, this.rand);
-
-      let crates = 0, barrels = 0, banners = 0, puddles = 0, niches = 0;
-      for (const cell of cells) {
-        if (this.occupied.has(this.key(cell.c, cell.r))) continue;
-        const sides = this.wallSides(cell.c, cell.r);
-        if (!sides.length) continue;
-        const p = this.cellToWorld(cell.c, cell.r, 0);
-        const nearStart = Math.abs(cell.c - this.startCell.c) + Math.abs(cell.r - this.startCell.r) < 2;
-        if (nearStart) continue;
-
-        // лужи
-        if (puddles < 14 && this.rand() < 0.06) {
-          this.addPuddle(p.x + (this.rand() - 0.5) * 1.6, p.z + (this.rand() - 0.5) * 1.6);
-          puddles++;
-        }
-
-        const wall = sides[Math.floor(this.rand() * sides.length)];
-        const wx = p.x + wall.dx * (CELL / 2);
-        const wz = p.z + wall.dz * (CELL / 2);
-
-        // знамёна на стенах
-        if (banners < 12 && this.rand() < 0.09) {
-          this.addBanner(wx, wz, wall, p);
-          banners++;
-        }
-        // ниши с костями
-        if (niches < 10 && this.rand() < 0.06) {
-          const nx = p.x + wall.dx * (CELL / 2 - 0.22);
-          const nz = p.z + wall.dz * (CELL / 2 - 0.22);
-          this.stoneB.addBox(nx, 1.25, nz, 0.34, 0.7, 0.14, {
-            uvScale: 0.6, color: [0.55, 0.52, 0.46], skipZ: false,
-          });
-          this.boneB.addBox(nx, 1.0, nz, 0.3, 0.16, 0.16, { uvScale: 0.4, color: [0.92, 0.9, 0.78] });
-          niches++;
-        }
-
-        // сундуки
-        if (crates < 9 && this.rand() < 0.07) {
-          const cx = p.x + wall.dx * (CELL / 2 - 0.5);
-          const cz = p.z + wall.dz * (CELL / 2 - 0.5);
-          this.woodB.addBox(cx, 0.32, cz, 0.8, 0.64, 0.55, { uvScale: 0.7, color: [0.9, 0.85, 0.75] });
-          this.woodB.addBox(cx, 0.68, cz, 0.86, 0.08, 0.6, { uvScale: 0.7, color: [1, 0.95, 0.85] });
-          this.addCollider(cx, cz, 0.86, 0.6);
-          crates++;
-        }
-
-        // бочки
-        if (barrels < 8 && this.rand() < 0.05) {
-          const bx = p.x + wall.dx * (CELL / 2 - 0.55);
-          const bz = p.z + wall.dz * (CELL / 2 - 0.55);
-          const barrel = new THREE.Mesh(
-            ensureAttrs(new THREE.CylinderGeometry(0.3, 0.32, 0.85, 8, 1), [0.95, 0.9, 0.8]),
-            this.materials.wood
-          );
-          barrel.position.set(bx, 0.43, bz);
-          this.group.add(barrel);
-          this.metalB.addBox(bx, 0.62, bz, 0.66, 0.05, 0.66, { uvScale: 0.5, color: [0.7, 0.7, 0.7] });
-          this.metalB.addBox(bx, 0.24, bz, 0.66, 0.05, 0.66, { uvScale: 0.5, color: [0.7, 0.7, 0.7] });
-          this.addCollider(bx, bz, 0.66, 0.66);
-          barrels++;
-        }
-      }
-
-      // факелы-свечи в коридорах
-      let wallCandles = 0;
-      for (const cell of cells) {
-        if (wallCandles >= 26) break;
-        if (this.occupied.has(this.key(cell.c, cell.r))) continue;
-        const sides = this.wallSides(cell.c, cell.r);
-        if (!sides.length) continue;
-        if (this.rand() > 0.12) continue;
-        const wall = sides[Math.floor(this.rand() * sides.length)];
-        const p = this.cellToWorld(cell.c, cell.r, 0);
-        this.addCandle(
-          p.x + wall.dx * (CELL / 2 - 0.2),
-          1.35,
-          p.z + wall.dz * (CELL / 2 - 0.2),
-          wall,
-          1.0
-        );
-        wallCandles++;
-      }
     }
 
     addBanner(wx, wz, wall, p) {
@@ -685,19 +1506,16 @@
       const x0 = cx - tx * w, z0 = cz - tz * w;
       const x1 = cx + tx * w, z1 = cz + tz * w;
       const sag = 0.08 + this.rand() * 0.1;
-      // два треугольника, чтобы низ был рваным
       this.clothB.addQuad(
         [x0, bot, z0], [x1, bot, z1], [x1, top, z1], [x0, top, z0],
         [[0, 0], [1, 0], [1, 1], [0, 1]],
         [0.9, 0.75, 0.7]
       );
-      // тёмная кайма
       this.clothB.addQuad(
         [x0, bot + 0.02, z0], [x1, bot + 0.02, z1], [x1, bot + 0.12, z1], [x0, bot + 0.12, z0],
         [[0, 0], [1, 0], [1, 0.1], [0, 0.1]],
         [0.45, 0.4, 0.38]
       );
-      // свисающие лоскуты
       for (let i = 0; i < 3; i++) {
         const t = (i + 0.5) / 3;
         const lx = x0 + (x1 - x0) * t;
@@ -706,16 +1524,17 @@
       }
     }
 
-    addPuddle(x, z) {
+    addPuddle(x, z, scale, color, opacity) {
       const c = this.worldToCell(x, z);
       if (this.isWall(c.c, c.r)) return;
-      const geo = new THREE.PlaneGeometry(1.4 + this.rand() * 1.6, 1.0 + this.rand() * 1.2);
+      const k = scale || 1;
+      const geo = new THREE.PlaneGeometry((1.4 + this.rand() * 1.6) * k, (1.0 + this.rand() * 1.2) * k);
       const mat = new THREE.MeshBasicMaterial({
         map: this.tex.puddle,
         transparent: true,
         depthWrite: false,
-        opacity: 0.85,
-        color: 0x8899aa,
+        opacity: opacity || 0.85,
+        color: color || 0x8899aa,
         polygonOffset: true,
         polygonOffsetFactor: -2,
         polygonOffsetUnits: -2,
@@ -725,11 +1544,11 @@
       mesh.rotation.z = this.rand() * Math.PI;
       mesh.position.set(x, 0.012, z);
       this.group.add(mesh);
-      this.decals = this.decals || [];
-      this.decals.push(mesh);
     }
 
     addBloodDecal(x, z, scale) {
+      const c = this.worldToCell(x, z);
+      if (this.isWall(c.c, c.r)) return;
       const geo = new THREE.PlaneGeometry(scale, scale);
       const mat = new THREE.MeshBasicMaterial({
         map: this.tex.blood,
@@ -748,8 +1567,9 @@
       this.group.add(mesh);
     }
 
-    addSigil(x, z) {
-      const geo = new THREE.PlaneGeometry(4.4, 4.4);
+    addSigil(x, z, size) {
+      const s = size || 4.4;
+      const geo = new THREE.PlaneGeometry(s, s);
       const mat = new THREE.MeshBasicMaterial({
         map: this.tex.sigil,
         transparent: true,
@@ -768,53 +1588,99 @@
 
     // ---------------------------------------------------------- предметы
     placeItems() {
-      const ritual = this.rooms[0];
-      const rp = this.cellToWorld((ritual.c0 + ritual.c1) / 2, (ritual.r0 + ritual.r1) / 2, 0);
-      this.addSigil(rp.x, rp.z);
-      this.addTablet(rp.x, 1.45, rp.z, 'Печать на алтаре');
-
-      // две печати в склепах
-      const crypts = shuffle([1, 2, 3], this.rand).slice(0, 2);
-      for (const idx of crypts) {
-        const room = this.rooms[idx];
-        const c = Math.round((room.c0 + room.c1) / 2);
-        const r = Math.round((room.r0 + room.r1) / 2);
-        const p = this.cellToWorld(c, r, 0);
-        // пьедестал
-        this.stoneB.addBox(p.x + 0.7, 0.5, p.z + 0.6, 0.55, 1.0, 0.55, { uvScale: 0.8, color: [0.9, 0.88, 0.8] });
-        this.addCollider(p.x + 0.7, p.z + 0.6, 0.6, 0.6);
-        this.addCandle(p.x + 1.25, 0, p.z + 0.6, null, 1.0);
-        this.addTablet(p.x + 0.7, 1.28, p.z + 0.6, 'Печать');
-        this.occupied.add(this.key(c, r));
+      // печать на алтаре часовни
+      const ritual = this.rooms.find((r) => r.type === 'ritual');
+      if (ritual) {
+        const cc = this.roomCenterCell(ritual);
+        const rp = this.cellToWorld(cc.c, cc.r, 0);
+        this.addSigil(rp.x, rp.z);
+        this.addTablet(rp.x, 1.24, rp.z, 'Печать на алтаре');
+        this.occupied.add(this.key(cc.c, cc.r));
       }
 
-      // батарейки
-      const candidates = [];
+      // две печати в склепах — на пьедесталах
+      const crypts = shuffle(this.rooms.filter((r) => r.type === 'crypt'), this.rand).slice(0, 2);
+      for (const room of crypts) {
+        const pd = room.pedestal;
+        if (!pd) continue;
+        this.addTablet(pd.x, 1.12, pd.z, 'Печать');
+      }
+
+      // батареи: сначала в погребальных нишах
+      let batteries = 0;
+      for (const niche of shuffle(this.niches.slice(), this.rand)) {
+        if (batteries >= 6) break;
+        for (const cell of niche.cells) {
+          if (batteries >= 6) break;
+          if (this.occupied.has(this.key(cell.c, cell.r))) continue;
+          const p = this.cellToWorld(cell.c, cell.r, 0);
+          this.addBattery(p.x + (this.rand() - 0.5) * 0.8, p.z + (this.rand() - 0.5) * 0.8);
+          this.occupied.add(this.key(cell.c, cell.r));
+          batteries++;
+        }
+      }
+      // остальные — в хозяйственных залах и коридорах
+      const extra = [];
       for (let r = 1; r < GH - 1; r++) {
         for (let c = 1; c < GW - 1; c++) {
           if (this.grid[r][c] !== 0) continue;
           if (this.occupied.has(this.key(c, r))) continue;
-          if (this.dist[r][c] < 5) continue;
-          candidates.push({ c, r });
+          if (this.dist[r][c] < 6) continue;
+          const ri = this.cellRoom[r][c];
+          const room = ri >= 0 ? this.rooms[ri] : null;
+          const isExtra = !room || ['ossuary', 'cistern', 'cell', 'shrine'].includes(room.type);
+          if (!isExtra) continue;
+          extra.push({ c, r });
         }
       }
-      shuffle(candidates, this.rand);
-      for (let i = 0; i < 6 && i < candidates.length; i++) {
-        const cell = candidates[i];
+      shuffle(extra, this.rand);
+      for (const cell of extra) {
+        if (batteries >= 6) break;
+        if (this.occupied.has(this.key(cell.c, cell.r))) continue;
         const p = this.cellToWorld(cell.c, cell.r, 0);
         this.addBattery(p.x + (this.rand() - 0.5) * 1.2, p.z + (this.rand() - 0.5) * 1.2);
         this.occupied.add(this.key(cell.c, cell.r));
+        batteries++;
+      }
+      if (batteries < 6) {
+        const free = [];
+        for (let r = 1; r < GH - 1; r++) {
+          for (let c = 1; c < GW - 1; c++) {
+            if (this.grid[r][c] !== 0 || this.occupied.has(this.key(c, r))) continue;
+            if (this.dist[r][c] < 3) continue;
+            free.push({ c, r });
+          }
+        }
+        shuffle(free, this.rand);
+        for (const cell of free) {
+          if (batteries >= 6) break;
+          const p = this.cellToWorld(cell.c, cell.r, 0);
+          this.addBattery(p.x + (this.rand() - 0.5) * 1.2, p.z + (this.rand() - 0.5) * 1.2);
+          this.occupied.add(this.key(cell.c, cell.r));
+          batteries++;
+        }
       }
 
-      // записки
-      const freeForNotes = candidates.filter((c) => !this.occupied.has(this.key(c.c, c.r)));
-      shuffle(freeForNotes, this.rand);
-      for (let i = 0; i < NOTE_TEXTS.length; i++) {
-        const cell = freeForNotes[i % freeForNotes.length];
-        if (!cell) break;
+      // записки на свободных стенах
+      const noteCells = [];
+      for (let r = 1; r < GH - 1; r++) {
+        for (let c = 1; c < GW - 1; c++) {
+          if (this.grid[r][c] !== 0) continue;
+          if (this.occupied.has(this.key(c, r))) continue;
+          if (this.exitCell && c === this.exitCell.c && r === this.exitCell.r) continue;
+          if (this.dist[r][c] < 3) continue;
+          const walls = this.wallSides(c, r).filter((w) => !this.decoratedWalls.has(this.faceKey(c, r, w.side)));
+          if (walls.length) noteCells.push({ c, r });
+        }
+      }
+      shuffle(noteCells, this.rand);
+      let notes = 0;
+      for (const cell of noteCells) {
+        if (notes >= NOTE_TEXTS.length) break;
         const p = this.cellToWorld(cell.c, cell.r, 0);
-        this.addNote(p.x + (this.rand() - 0.5) * 1.0, p.z + (this.rand() - 0.5) * 1.0, NOTE_TEXTS[i]);
+        this.addNote(p.x + (this.rand() - 0.5) * 1.0, p.z + (this.rand() - 0.5) * 1.0, NOTE_TEXTS[notes]);
         this.occupied.add(this.key(cell.c, cell.r));
+        notes++;
       }
     }
 
@@ -885,8 +1751,9 @@
     addNote(x, z, data) {
       const c = this.worldToCell(x, z);
       if (this.isWall(c.c, c.r)) return;
-      // ищем стену рядом, вешаем на неё
-      const sides = this.wallSides(c.c, c.r);
+      // ищем свободную стену рядом, вешаем на неё
+      let sides = this.wallSides(c.c, c.r).filter((w) => !this.decoratedWalls.has(this.faceKey(c.c, c.r, w.side)));
+      if (!sides.length) sides = this.wallSides(c.c, c.r);
       const group = new THREE.Group();
       const geo = new THREE.PlaneGeometry(0.34, 0.42);
       const mat = new THREE.MeshBasicMaterial({ map: this.tex.paper, color: 0xcbbd96, side: THREE.DoubleSide });
@@ -900,6 +1767,7 @@
         yaw = Math.atan2(-wall.dx, -wall.dz);
         group.position.set(x2, y, z2);
         group.rotation.y = yaw;
+        this.decoratedWalls.add(this.faceKey(c.c, c.r, wall.side));
       } else {
         group.position.set(x, 0.05, z);
         group.rotation.x = -Math.PI / 2;
@@ -917,26 +1785,28 @@
     }
 
     placeHideSpots() {
-      const cells = [];
+      const corridor = [], any = [];
       for (let r = 1; r < GH - 1; r++) {
         for (let c = 1; c < GW - 1; c++) {
           if (this.grid[r][c] !== 0) continue;
           if (this.occupied.has(this.key(c, r))) continue;
           if (this.dist[r][c] < 4) continue;
-          const sides = this.wallSides(c, r);
+          if (Math.abs(c - this.startCell.c) + Math.abs(r - this.startCell.r) < 3) continue;
+          if (this.exitCell && Math.abs(c - this.exitCell.c) + Math.abs(r - this.exitCell.r) < 2) continue;
+          const sides = this.wallSides(c, r).filter((w) => !this.decoratedWalls.has(this.faceKey(c, r, w.side)));
           if (!sides.length) continue;
-          cells.push({ c, r, sides });
+          const item = { c, r, sides };
+          if (this.cellRoom[r][c] === -1) corridor.push(item);
+          else any.push(item);
         }
       }
-      shuffle(cells, this.rand);
+      shuffle(corridor, this.rand);
+      shuffle(any, this.rand);
       const spots = [];
-      // один возле выхода, остальные по карте
-      const exitAdj = cells.filter((x) => Math.abs(x.c - this.exitCell.c) + Math.abs(x.r - this.exitCell.r) < 3);
-      if (exitAdj.length) spots.push(exitAdj[0]);
-      for (const cell of cells) {
+      // сначала в галереях, потом в залах
+      for (const cell of corridor.concat(any)) {
         if (spots.length >= 6) break;
-        if (spots.includes(cell)) continue;
-        if (Math.abs(cell.c - this.startCell.c) + Math.abs(cell.r - this.startCell.r) < 3) continue;
+        if (spots.some((s) => Math.abs(s.c - cell.c) + Math.abs(s.r - cell.r) < 2)) continue;
         spots.push(cell);
       }
       for (const cell of spots) this.addHideSpot(cell);
@@ -956,11 +1826,11 @@
       // корпус
       this.woodB.addBox(cx, 1.1, cz, sx, 2.2, sz, { uvScale: 0.8, color: [0.9, 0.82, 0.72] });
       this.addCollider(cx, cz, sx, sz);
+      this.occupied.add(this.key(cell.c, cell.r));
+      this.decoratedWalls.add(this.faceKey(cell.c, cell.r, wall.side));
 
       // тёмная передняя панель
       const frontOffset = alongX ? { x: 0, z: nz * (sz / 2 + 0.035) } : { x: nx * (sx / 2 + 0.035), z: 0 };
-      const panelW = alongX ? sx * 0.82 : 0.1;
-      const panelD = alongX ? 0.06 : sz * 0.82;
       const panel = new THREE.Mesh(
         new THREE.BoxGeometry(alongX ? sx * 0.84 : 0.06, 1.75, alongX ? 0.06 : sz * 0.84),
         new THREE.MeshBasicMaterial({ color: 0x070605 })
@@ -970,8 +1840,6 @@
 
       // створки
       const doorMat = new C.PS1.PS1Material({ map: this.tex.wood, tint: 0x8f7f6c });
-      const dw = alongX ? sx * 0.4 : 0.04;
-      const dd = alongX ? 0.04 : sz * 0.4;
       for (const s of [-1, 1]) {
         const door = new THREE.Mesh(
           ensureAttrs(new THREE.BoxGeometry(alongX ? sx * 0.4 : 0.06, 1.8, alongX ? 0.06 : sz * 0.4), [0.85, 0.8, 0.75]),
@@ -1007,33 +1875,147 @@
       this.hideSpots.push(item);
     }
 
-    placeCultists() {
+    // Коридорный реквизит: знамёна, ниши с костями, сундуки, бочки, свечи, лужи.
+    placeProps() {
       const cells = [];
       for (let r = 1; r < GH - 1; r++) {
         for (let c = 1; c < GW - 1; c++) {
-          if (this.grid[r][c] !== 0) continue;
-          if (this.dist[r][c] < 12) continue;
-          cells.push({ c, r, d: this.dist[r][c] });
+          if (this.grid[r][c] === 0) cells.push({ c, r });
         }
       }
       shuffle(cells, this.rand);
-      const picks = [];
+
+      let crates = 0, barrels = 0, banners = 0, puddles = 0, niches = 0;
       for (const cell of cells) {
-        if (picks.length >= 3) break;
-        let ok = true;
-        for (const p of picks) {
-          if (Math.abs(p.c - cell.c) + Math.abs(p.r - cell.r) < 5) { ok = false; break; }
+        if (this.occupied.has(this.key(cell.c, cell.r))) continue;
+        const sides = this.wallSides(cell.c, cell.r);
+        if (!sides.length) continue;
+        const p = this.cellToWorld(cell.c, cell.r, 0);
+        const nearStart = Math.abs(cell.c - this.startCell.c) + Math.abs(cell.r - this.startCell.r) < 2;
+        if (nearStart) continue;
+        const inCistern = (() => {
+          const ri = this.cellRoom[cell.r][cell.c];
+          return ri >= 0 && this.rooms[ri] && this.rooms[ri].type === 'cistern';
+        })();
+
+        // лужи
+        if (!inCistern && puddles < 10 && this.rand() < 0.06) {
+          this.addPuddle(p.x + (this.rand() - 0.5) * 1.6, p.z + (this.rand() - 0.5) * 1.6, 1, 0x7c8ea0, 0.55);
+          puddles++;
         }
-        if (!ok) continue;
-        if (Math.abs(cell.c - this.exitCell.c) + Math.abs(cell.r - this.exitCell.r) < 2) continue;
-        picks.push(cell);
+
+        const wall = sides[Math.floor(this.rand() * sides.length)];
+
+        // знамёна на свободных стенах
+        if (banners < 11 && this.rand() < 0.1 &&
+          !this.decoratedWalls.has(this.faceKey(cell.c, cell.r, wall.side))) {
+          this.addBannerOnFace({ c: cell.c, r: cell.r, dx: wall.dx, dz: wall.dz, side: wall.side });
+          banners++;
+        }
+        // ниши с костями
+        if (niches < 9 && this.rand() < 0.06 &&
+          !this.decoratedWalls.has(this.faceKey(cell.c, cell.r, wall.side))) {
+          const nx = p.x + wall.dx * (CELL / 2 - 0.22);
+          const nz = p.z + wall.dz * (CELL / 2 - 0.22);
+          this.stoneB.addBox(nx, 1.25, nz, 0.34, 0.7, 0.14, { uvScale: 0.6, color: [0.55, 0.52, 0.46] });
+          this.boneB.addBox(nx, 1.0, nz, 0.3, 0.16, 0.16, { uvScale: 0.4, color: [0.92, 0.9, 0.78] });
+          this.decoratedWalls.add(this.faceKey(cell.c, cell.r, wall.side));
+          niches++;
+        }
+
+        // сундуки
+        if (crates < 8 && this.rand() < 0.07 && !this.occupied.has(this.key(cell.c, cell.r))) {
+          const cx = p.x + wall.dx * (CELL / 2 - 0.5);
+          const cz = p.z + wall.dz * (CELL / 2 - 0.5);
+          this.woodB.addBox(cx, 0.32, cz, 0.8, 0.64, 0.55, { uvScale: 0.7, color: [0.9, 0.85, 0.75] });
+          this.woodB.addBox(cx, 0.68, cz, 0.86, 0.08, 0.6, { uvScale: 0.7, color: [1, 0.95, 0.85] });
+          this.addCollider(cx, cz, 0.86, 0.6);
+          this.decoratedWalls.add(this.faceKey(cell.c, cell.r, wall.side));
+          this.occupied.add(this.key(cell.c, cell.r));
+          crates++;
+        }
+
+        // бочки
+        if (barrels < 7 && this.rand() < 0.05 && !this.occupied.has(this.key(cell.c, cell.r))) {
+          const bx = p.x + wall.dx * (CELL / 2 - 0.55);
+          const bz = p.z + wall.dz * (CELL / 2 - 0.55);
+          const barrel = new THREE.Mesh(
+            ensureAttrs(new THREE.CylinderGeometry(0.3, 0.32, 0.85, 8, 1), [0.95, 0.9, 0.8]),
+            this.materials.wood
+          );
+          barrel.position.set(bx, 0.43, bz);
+          this.group.add(barrel);
+          this.metalB.addBox(bx, 0.62, bz, 0.66, 0.05, 0.66, { uvScale: 0.5, color: [0.7, 0.7, 0.7] });
+          this.metalB.addBox(bx, 0.24, bz, 0.66, 0.05, 0.66, { uvScale: 0.5, color: [0.7, 0.7, 0.7] });
+          this.addCollider(bx, bz, 0.66, 0.66);
+          this.decoratedWalls.add(this.faceKey(cell.c, cell.r, wall.side));
+          this.occupied.add(this.key(cell.c, cell.r));
+          barrels++;
+        }
+      }
+
+      // факелы-свечи на стенах галерей
+      let wallCandles = 0;
+      for (const cell of cells) {
+        if (wallCandles >= 22) break;
+        if (this.occupied.has(this.key(cell.c, cell.r))) continue;
+        const sides = this.wallSides(cell.c, cell.r).filter((w) => !this.decoratedWalls.has(this.faceKey(cell.c, cell.r, w.side)));
+        if (!sides.length) continue;
+        if (this.rand() > 0.14) continue;
+        const wall = sides[Math.floor(this.rand() * sides.length)];
+        const p = this.cellToWorld(cell.c, cell.r, 0);
+        const wx = p.x + wall.dx * (CELL / 2 - 0.2);
+        const wz = p.z + wall.dz * (CELL / 2 - 0.2);
+        if (this.nearCandle(wx, wz, 4.2)) continue;
+        this.addWallCandle({ c: cell.c, r: cell.r, dx: wall.dx, dz: wall.dz, side: wall.side }, 1.0);
+        wallCandles++;
+      }
+    }
+
+    placeCultists() {
+      const manhattan = (a, b) => Math.abs(a.c - b.c) + Math.abs(a.r - b.r);
+      const pickWith = (minDist, minSep) => {
+        const cells = [];
+        for (let r = 1; r < GH - 1; r++) {
+          for (let c = 1; c < GW - 1; c++) {
+            if (this.grid[r][c] !== 0) continue;
+            if (this.occupied.has(this.key(c, r))) continue;
+            if (this.dist[r][c] < minDist) continue;
+            if (this.exitCell && Math.abs(c - this.exitCell.c) + Math.abs(r - this.exitCell.r) < 2) continue;
+            cells.push({ c, r });
+          }
+        }
+        shuffle(cells, this.rand);
+        const picks = [];
+        for (const cell of cells) {
+          if (picks.length >= 3) break;
+          if (picks.some((p) => manhattan(p, cell) < minSep)) continue;
+          picks.push(cell);
+        }
+        return picks;
+      };
+      let picks = pickWith(12, 5);
+      if (picks.length < 3) picks = pickWith(8, 4);
+      if (picks.length < 3) picks = pickWith(5, 3);
+      if (picks.length < 3) {
+        // самые дальние свободные клетки
+        const rest = [];
+        for (let r = 1; r < GH - 1; r++) {
+          for (let c = 1; c < GW - 1; c++) {
+            if (this.grid[r][c] !== 0) continue;
+            if (picks.some((p) => p.c === c && p.r === r)) continue;
+            if (this.occupied.has(this.key(c, r))) continue;
+            if (this.exitCell && Math.abs(c - this.exitCell.c) + Math.abs(r - this.exitCell.r) < 2) continue;
+            rest.push({ c, r, d: this.dist[r][c] });
+          }
+        }
+        rest.sort((a, b) => b.d - a.d);
+        for (const cell of rest) {
+          if (picks.length >= 3) break;
+          picks.push(cell);
+        }
       }
       this.cultistSpawns = picks.map((p) => this.cellToWorld(p.c, p.r, 0));
-      // центру зала — один культист на всякий случай
-      if (this.cultistSpawns.length < 3) {
-        const p = this.cellToWorld(10, 10, 0);
-        this.cultistSpawns.push(p);
-      }
     }
 
     // ---------------------------------------------------------- решётка
@@ -1053,11 +2035,12 @@
 
       const nx = Math.sin(yaw), nz = Math.cos(yaw);
       const tx = Math.cos(yaw), tz = -Math.sin(yaw);
-      this.addCandle(gx + nx * 0.55 + tx * 1.5, 0, gz + nz * 0.55 + tz * 1.5, null, 1.2);
-      this.addCandle(gx + nx * 0.55 - tx * 1.5, 0, gz + nz * 0.55 - tz * 1.5, null, 1.2);
-
-      // факелы у решётки (до сборки геометрии, чтобы попали в запечённый свет)
-
+      for (const sgn of [1, -1]) {
+        const cx = gx + nx * 0.55 + tx * 1.5 * sgn;
+        const cz = gz + nz * 0.55 + tz * 1.5 * sgn;
+        const cc = this.worldToCell(cx, cz);
+        if (!this.isWall(cc.c, cc.r)) this.addCandle(cx, 0, cz, null, 1.2);
+      }
 
       // тёмный проём
       const panel = new THREE.Mesh(
@@ -1121,9 +2104,6 @@
       );
       lightPlane.position.set(0, 1.28, 0.015);
       group.add(lightPlane);
-
-      // факелы у решётки
-
 
       // триггер выхода
       const trigger = new THREE.Vector3(gx + nx * 0.9, 0, gz + nz * 0.9);
@@ -1200,14 +2180,12 @@
 
     build() {
       this.generate();
-      this.computeDistances();
-      this.chooseExit();
       this.makeMaterials();
       this.buildShell();
-      this.buildRooms();
+      this.buildDecor();
       this.placeItems();
-      this.placeProps();
       this.placeHideSpots();
+      this.placeProps();
       this.placeCultists();
       this.buildGate();
       this.finalizeMeshes();

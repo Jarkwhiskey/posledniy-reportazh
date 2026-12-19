@@ -2,6 +2,16 @@
 dist/
 *.zip
 *.sha256
+*.apk
+
+# Android
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/app/src/main/assets/www/
+*.iml
+.idea/
 
 # служебное
 *.tmp

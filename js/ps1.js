@@ -175,6 +175,7 @@
     uniform float uTime;
     uniform float uDanger;
     uniform float uNight;
+    uniform float uCam;
     varying vec2 vUv;
 
     float hash(vec2 p) {
@@ -190,15 +191,42 @@
 
     void main() {
       vec2 uv = vUv;
-      vec3 c = texture2D(tDiffuse, uv).rgb;
+      vec3 c;
 
-      if (uNight > 0.5) {
+      if (uCam > 0.5) {
+        // «как из видеокамеры»: дрожание строк, хроматика, развёртка
+        float line = floor(uv.y * uRes.y);
+        float jit = (hash(vec2(line, floor(uTime * 24.0))) - 0.5) * 0.0012;
+        vec2 cuv = uv + vec2(jit, 0.0);
+        vec2 dir = cuv - 0.5;
+        float cr = texture2D(tDiffuse, cuv + dir * 0.0026).r;
+        float cg = texture2D(tDiffuse, cuv).g;
+        float cb = texture2D(tDiffuse, cuv - dir * 0.0026).b;
+        c = vec3(cr, cg, cb);
+        // лёгкая видеогрязь: приглушённые цвета, холодноватые тени
+        float lum = dot(c, vec3(0.299, 0.587, 0.114));
+        c = mix(c, vec3(lum) * vec3(0.94, 1.0, 0.96), 0.16);
+        c *= vec3(0.98, 1.0, 0.95);
+      } else {
+        c = texture2D(tDiffuse, uv).rgb;
+      }
+
+      if (uCam > 0.5 && uNight > 0.5) {
         float l = dot(c, vec3(0.299, 0.587, 0.114));
         l = pow(clamp(l, 0.0, 1.0), 0.72) * 2.1;
         c = vec3(l * 0.16, l * 1.0, l * 0.34);
-        c *= 0.9 + 0.1 * sin(uv.y * uRes.y * 3.14159);
         c += (hash(uv * uRes + fract(uTime) * 97.0) - 0.5) * 0.16;
         c *= 0.92;
+      }
+
+      if (uCam > 0.5) {
+        // строчная развёртка
+        c *= 0.945 + 0.055 * sin(uv.y * uRes.y * 6.28318);
+        // бегущая полоса трекинга
+        float band = fract(uTime * 0.06);
+        float bd = abs(fract(uv.y - band + 0.5) - 0.5);
+        c *= 1.0 - 0.16 * smoothstep(0.07, 0.0, bd);
+        c += (hash(vec2(floor(uv.y * uRes.y), floor(uTime * 30.0))) - 0.5) * 0.025 * smoothstep(0.07, 0.0, bd);
       }
 
       // 15-битный цвет + упорядоченный дизеринг
@@ -207,8 +235,9 @@
       c = floor(c * 31.0 + d + 0.5) / 31.0;
 
       // зерно
+      float grainAmp = uCam > 0.5 ? 0.05 : 0.035;
       float g = hash(uv * uRes + fract(uTime * 0.7) * 133.0) - 0.5;
-      c += g * 0.035;
+      c += g * grainAmp;
 
       // виньетка
       vec2 q = (uv - 0.5) * vec2(1.18, 1.0);
@@ -247,6 +276,7 @@
           uTime: { value: 0 },
           uDanger: { value: 0 },
           uNight: { value: 0 },
+          uCam: { value: 0 },
         },
         vertexShader: POST_VERT,
         fragmentShader: POST_FRAG,

@@ -1,5 +1,5 @@
 /* Офлайн-кэш PWA: после первого открытия игра запускается без сети. */
-const CACHE = 'last-report-v1.1.0-r2';
+const CACHE = 'last-report-v1.2.0-r1';
 const CORE = [
   './',
   './index.html',

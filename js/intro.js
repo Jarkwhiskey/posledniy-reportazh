@@ -343,7 +343,7 @@
 
       if (t > 0.15 && t < 3.0) {
         this.caption('ПОДЗЕМЕЛЬЯ ГОРОДА · НОЧЬ',
-          'Репортёр спустился за сенсацией. Сенсация погналась за ним.');
+          'Я спустился за сенсацией. Сенсация погналась за мной.');
       } else if (t >= 3.0 && t < 4.25) {
         this.captionOff();
       } else if (t > 4.9 && !this.cardShown) {
@@ -572,7 +572,7 @@
         this.captionOff();
       } else if (t > 4.2 && !this.cardShown) {
         this.cardShown = true;
-        this.caption('РЕПОРТАЖ ЗАПИСАН', 'Ты выбрался из катакомб. Осталось рассказать.');
+        this.caption('РЕПОРТАЖ ЗАПИСАН', 'Я выбрался из катакомб. Осталось рассказать.');
       }
       if (t > 7.6) ui.fade.classList.add('on');
       if (t > 8.4) this.finish();

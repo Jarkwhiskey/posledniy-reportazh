@@ -139,6 +139,7 @@
         camOverlay: $('camOverlay'),
         camTime: $('camTime'),
         camBattery: $('camBattery'),
+        camMode: $('camMode'),
         dangerLine: $('dangerLine'),
         invHint: $('invHint'),
         noteHead: $('noteHead'),
@@ -372,7 +373,7 @@
       else if (code === 'Digit1') this.player.setView('first');
       else if (code === 'Digit3') {
         this.player.setView('third');
-        this.showToast('Вид от третьего лица', 1500);
+        this.showToast('Смотрю на себя со стороны. Камера здесь не пишет.', 2200);
       }
     }
 
@@ -506,9 +507,9 @@
       this.updateSealsUI();
       this.updateHUD();
       if (touchMode) {
-        this.showToast('Слева — движение, свайп — обзор. Найди три печати.', 4600);
+        this.showToast('Слева — шаг, свайп — взгляд. Камера пишет. Три печати, и я смогу уйти.', 5000);
       } else {
-        this.showToast('Найди три печати. Не попадайся.', 4200);
+        this.showToast('Камера пишет. Три печати — и я выберусь отсюда. Только не шуметь.', 4600);
         this.requestLock();
         setTimeout(() => {
           if (this.state === 'playing' && !this.locked) this.showLockHint();
@@ -537,6 +538,7 @@
       this.ui.prompt.classList.add('hidden');
       this.ui.hideVignette.classList.add('hidden');
       this.ui.camOverlay.classList.add('hidden');
+      this.ui.toast.classList.remove('show');
       this.ui.fade.classList.remove('on');
       this.ui.cineCaption.classList.remove('on');
       this.ui.cineSkip.classList.remove('hidden');
@@ -592,6 +594,8 @@
       this.state = 'paused';
       this.ui.pause.classList.remove('hidden');
       this.ui.prompt.classList.add('hidden');
+      this.ui.camOverlay.classList.add('hidden');
+      this.ui.toast.classList.remove('show');
       this.unlock();
       this.audio.setNight(false);
       if (this.player) this.player.camcorder = false;
@@ -608,6 +612,12 @@
     animate() {
       requestAnimationFrame(this.animate);
       const dt = Math.min(0.05, this.clock.getDelta());
+      this.tick(dt);
+    }
+
+    // Один кадр логики/рендера. Вынесено из animate(), чтобы кадры можно было
+    // прокручивать вручную в автотестах (headless не крутит requestAnimationFrame).
+    tick(dt) {
       this.time += dt;
 
       if (this.touch) this.touch.sync();
@@ -617,6 +627,7 @@
         if (this.cinematic) this.cinematic.update(dt);
         this.post.material.uniforms.uDanger.value = 0;
         this.post.material.uniforms.uNight.value = 0;
+        this.post.material.uniforms.uCam.value = 0;
         if (this.cinematic) {
           this.post.render(this.cinematic.scene, this.cinematic.camera, this.time);
         } else {
@@ -638,7 +649,13 @@
         }
       }
 
-      this.post.material.uniforms.uNight.value = this.player && this.player.camcorder ? 1 : 0;
+      // «как из видеокамеры» — только от первого лица и только в игре
+      const p = this.player;
+      const camView = !!(p && p.view === 'first' &&
+        (this.state === 'playing' || this.state === 'paused' || this.state === 'inventory'));
+      const nightOn = camView && !p.hidden && !!p.camcorder && p.battery > 0;
+      this.post.material.uniforms.uCam.value = camView ? 1 : 0;
+      this.post.material.uniforms.uNight.value = nightOn ? 1 : 0;
       this.post.render(this.scene, this.camera, this.time);
     }
 
@@ -743,12 +760,15 @@
       this.state = 'dead';
       this.deaths++;
       this.player.dead = true;
+      this.audio.setNight(false);
+      this.player.camcorder = false;
       this.audio.death();
       this.unlock();
       this.ui.hud.classList.add('hidden');
       this.ui.hideVignette.classList.add('hidden');
       this.ui.camOverlay.classList.add('hidden');
       this.ui.prompt.classList.add('hidden');
+      this.ui.toast.classList.remove('show');
       this.flash('rgba(90, 8, 5, 0.75)', 1200);
       this.ui.dead.classList.remove('hidden');
     }
@@ -756,16 +776,19 @@
     win() {
       if (this.state !== 'playing' && this.state !== 'outro') return;
       this.state = 'win';
+      this.audio.setNight(false);
+      if (this.player) this.player.camcorder = false;
       this.audio.win();
       this.unlock();
       this.ui.hud.classList.add('hidden');
       this.ui.hideVignette.classList.add('hidden');
       this.ui.camOverlay.classList.add('hidden');
       this.ui.prompt.classList.add('hidden');
+      this.ui.toast.classList.remove('show');
       this.ui.cineCaption.classList.remove('on');
       this.ui.cineSkip.classList.add('hidden');
       this.ui.winStats.textContent =
-        `Ты выбрался на улицу. Время в катакомбах: ${formatTime(this.runTime)}. ` +
+        `Я выбрался на улицу. Время в катакомбах: ${formatTime(this.runTime)}. ` +
         `Смертей: ${this.deaths}. Репортаж записан — если кто-то поверит.`;
       this.ui.win.classList.remove('hidden');
     }
@@ -815,10 +838,10 @@
         let text = item.label || '';
         if (item.kind === 'tablet') text = 'Взять печать';
         else if (item.kind === 'battery') text = 'Взять батарею';
-        else if (item.kind === 'note') text = 'Прочитать';
-        else if (item.kind === 'hide') text = 'Спрятаться';
+        else if (item.kind === 'note') text = 'Прочесть записку';
+        else if (item.kind === 'hide') text = 'Спрятаться в шкафу';
         else if (item.kind === 'gate') {
-          text = this.level.gate.opened ? 'Выход открыт' : `Решётка заперта — печатей ${this.seals} / 3`;
+          text = this.level.gate.opened ? 'Уходить наверх' : `Решётка заперта. Печатей: ${this.seals} / 3`;
         }
         this.ui.prompt.classList.remove('hidden');
         this.ui.promptText.textContent = text;
@@ -833,7 +856,7 @@
       if (p.hidden) {
         p.setHidden(null);
         this.ui.hideVignette.classList.add('hidden');
-        this.showToast('Ты выбрался из укрытия.', 2000);
+        this.showToast('Кажется, ушли. Выбираюсь.', 2000);
         return;
       }
       const item = this.currentInteractable;
@@ -846,27 +869,28 @@
         this.level.setSeals(this.seals);
         this.audio.pickup();
         this.updateSealsUI();
-        this.showToast(`Печать найдена. ${this.seals} / 3`, 3000);
         if (this.seals >= 3) {
           this.level.openGate();
           this.audio.gate();
-          this.showToast('Решётка открыта. Уходи из катакомб.', 5000);
+          this.showToast('Третья печать у меня. Замок поддался — решётка открыта. Пора уходить.', 5200);
+        } else {
+          this.showToast(`Печать у меня. Ещё ${3 - this.seals} — и решётка откроется.`, 3000);
         }
       } else if (item.kind === 'battery') {
         item.active = false;
         if (item.mesh.parent) item.mesh.parent.remove(item.mesh);
         this.inventory.batteries++;
         this.audio.pickup();
-        this.showToast('Батарея в рюкзаке. [I] — вставить.', 3200);
+        this.showToast('Батарея. Фонарь без неё долго не живёт — пусть будет в рюкзаке. [I]', 3400);
       } else if (item.kind === 'note') {
         this.openNote(item);
       } else if (item.kind === 'hide') {
         p.setHidden(item.spot);
         this.ui.hideVignette.classList.remove('hidden');
-        this.showToast('Ты в укрытии. Сиди тихо.', 2200);
+        this.showToast('В шкафу. Тише… пусть пройдёт мимо.', 2200);
       } else if (item.kind === 'gate') {
-        if (this.level.gate.opened) this.showToast('Иди к свету.', 2000);
-        else this.showToast(`Нужно печатей: ${this.seals} / 3`, 2200);
+        if (this.level.gate.opened) this.showToast('Свет за решёткой. Это выход — наверх.', 2200);
+        else this.showToast(`Решётка не поддаётся. Печатей у меня ${this.seals} из 3.`, 2400);
       }
     }
 
@@ -887,6 +911,7 @@
       this.ui.note.classList.remove('hidden');
       this.ui.prompt.classList.add('hidden');
       this.ui.inventory.classList.add('hidden');
+      this.ui.camOverlay.classList.add('hidden');
       this.audio.click();
     }
 
@@ -918,6 +943,7 @@
       this.ui.prompt.classList.add('hidden');
       this.ui.hideVignette.classList.add('hidden');
       this.ui.inventory.classList.remove('hidden');
+      this.ui.camOverlay.classList.add('hidden');
       this.unlock();
       this.updateInventoryUI();
       this.audio.click();
@@ -950,7 +976,7 @@
           });
         }
         while (items.length < 8) {
-          items.push({ kind: 'empty', name: 'Пустой слот', desc: 'Пока здесь пусто. Записки ищи в катакомбах.' });
+          items.push({ kind: 'empty', name: 'Пустой слот', desc: 'Пока ничего. Записки попадаются на стенах — глазами ищу, руками снимаю.' });
         }
         return items;
       }
@@ -960,25 +986,25 @@
         kind: 'seal', icon: 'seal', count: String(seals),
         name: 'Печать культа',
         desc: seals === 0
-          ? 'Ключевой предмет. Пока не найдено ни одной печати. Ищи в залах катакомб.'
-          : `Ключевой предмет. Найдено ${seals} из 3. Вставь все три печати в решётку, чтобы открыть выход.`,
+          ? 'Пока ни одной. Печати там, где они поют: алтарь в часовне и склепы.'
+          : `Их у меня ${seals} из трёх. Соберу все — решётка поддастся, и я выберусь.`,
       });
       items.push({
         kind: 'battery', icon: 'battery', count: String(inv.batteries),
         name: 'Батарея',
         desc: inv.batteries > 0
-          ? `Батарея для фонаря и камкордера (${inv.batteries} шт.). Использовать — вставить в фонарь и восстановить 60% заряда.`
-          : 'Батарея для фонаря и камкордера. В рюкзаке пусто — ищи батареи в катакомбах.',
+          ? `Запасная батарея (${inv.batteries} шт.). Вставлю в фонарь — и он снова протянет процентов шестьдесят.`
+          : 'Батарей нет. А фонарь и камера без них — мёртвый груз. Надо поискать в катакомбах.',
       });
       items.push({
         kind: 'flashlight', icon: 'flashlight',
         name: 'Фонарь',
-        desc: `Заряд ${Math.round(p ? p.battery : 0)}%. ${p && p.flashlightOn ? 'Сейчас включён.' : 'Сейчас выключен.'} Свет помогает видеть, но выдаёт тебя.`,
+        desc: `Заряд ${Math.round(p ? p.battery : 0)}%. ${p && p.flashlightOn ? 'Горит.' : 'Погашен.'} Свет помогает мне видеть — и им помогает видеть меня.`,
       });
       items.push({
         kind: 'camcorder', icon: 'camera',
         name: 'Камкордер SONY CCD-V8',
-        desc: `Ночной режим видит в темноте, но расходует батарею быстрее. ${p && p.camcorder ? 'Сейчас включён.' : 'Сейчас выключен.'}`,
+        desc: `Камера пишет только от первого лица: в кадре всё, что вижу я. Ночной режим видит в темноте, но тянет батарею быстрее. ${p && p.camcorder ? 'Сейчас включён.' : 'Сейчас выключен.'}`,
       });
       for (const n of inv.notes) {
         items.push({
@@ -989,6 +1015,7 @@
       while (items.length < 12) {
         items.push({ kind: 'empty', name: 'Пустой слот', desc: 'Пусто. Рюкзак не резиновый.' });
       }
+
       return items;
     }
 
@@ -1080,8 +1107,13 @@
         label = p.flashlightOn ? 'ВЫКЛЮЧИТЬ ФОНАРЬ · E' : 'ВКЛЮЧИТЬ ФОНАРЬ · E';
         enabled = p.battery > 0;
       } else if (it.kind === 'camcorder') {
-        label = p.camcorder ? 'ВЫКЛЮЧИТЬ КАМКОРДЕР · E' : 'ВКЛЮЧИТЬ КАМКОРДЕР · E';
-        enabled = p.battery > 0;
+        if (p.view !== 'first') {
+          label = 'ТОЛЬКО ОТ ПЕРВОГО ЛИЦА';
+          enabled = false;
+        } else {
+          label = p.camcorder ? 'ВЫКЛЮЧИТЬ КАМКОРДЕР · E' : 'ВКЛЮЧИТЬ КАМКОРДЕР · E';
+          enabled = p.battery > 0;
+        }
       }
       this.ui.invUseBtn.textContent = (this.touch && this.touch.enabled) ? label.replace(/ · [A-Z]$/, '') : label;
       this.ui.invUseBtn.disabled = !enabled;
@@ -1112,26 +1144,29 @@
 
       if (it.kind === 'battery') {
         if (this.inventory.batteries <= 0) {
-          this.showToast('Батарей нет.', 1600);
+          this.showToast('Батарей больше нет.', 1800);
           return;
         }
         if (p.battery >= 99.5) {
-          this.showToast('Фонарь и так заряжен.', 1600);
+          this.showToast('Фонарь и так держит полный заряд.', 1800);
           return;
         }
         this.inventory.batteries--;
         p.battery = Math.min(100, p.battery + 60);
         this.audio.pickup();
-        this.showToast(`Батарея вставлена. Заряд ${Math.round(p.battery)}%.`, 2200);
+        this.showToast(`Щелчок. Фонарь снова горит — ${Math.round(p.battery)}%.`, 2400);
         this.updateInventoryUI();
       } else if (it.kind === 'camcorder') {
         if (p.battery <= 0) {
-          this.showToast('Камкордеру нужна батарея.', 2000);
+          this.showToast('Камере нужна батарея.', 2000);
+          return;
+        }
+        if (p.view !== 'first') {
+          this.showToast('Ночная съёмка — только когда смотрю её глазами. [V]', 2600);
           return;
         }
         p.toggleCamcorder();
         this.closeInventory();
-        this.showToast(p.camcorder ? 'Камкордер включён. Ночной режим.' : 'Камкордер выключен.', 2200);
       } else if (it.kind === 'flashlight') {
         p.toggleFlashlight();
         this.updateInventoryUI();
@@ -1139,8 +1174,8 @@
         this.showNote(it.note, true);
       } else if (it.kind === 'seal') {
         this.showToast(this.seals >= 3
-          ? 'Все три печати. Решётка ждёт.'
-          : `Печатей: ${this.seals} / 3.`, 2200);
+          ? 'Все три печати у меня. Решётка где-то ждёт.'
+          : `Печатей у меня ${this.seals} из 3. Остальные — в часовне и склепах.`, 2600);
       }
     }
 
@@ -1149,8 +1184,8 @@
       const p = this.player;
       const ui = this.ui;
       this.ui.objectiveText.innerHTML = this.seals < 3
-        ? `<b>Найти печати:</b> ${this.seals} / 3`
-        : `<b>К решётке</b> — и на улицу`;
+        ? `Три печати — и я смогу уйти. <b>${this.seals} / 3</b>`
+        : `Все три печати у меня. <b>Пора к решётке.</b>`;
       ui.batteryFill.style.width = Math.max(0, Math.min(100, p.battery)) + '%';
       ui.batteryFill.style.background = p.battery < 22
         ? 'linear-gradient(90deg, #7a1f12, #d45b3a)'
@@ -1159,27 +1194,33 @@
         this.lowBatteryWarned = true;
         this.showToast(
           this.inventory && this.inventory.batteries > 0
-            ? 'Фонарь садится. [I] — вставить батарею.'
-            : 'Фонарь садится. Ищи батареи.',
-          4200
+            ? 'Фонарь мигает. Ещё немного — и я ослепну. Батарея в рюкзаке. [I]'
+            : 'Фонарь мигает. Батареи кончились — где-то здесь были ещё…',
+          4400
         );
       } else if (this.lowBatteryWarned && p.battery > 45) {
         this.lowBatteryWarned = false;
       }
       ui.staminaFill.style.width = Math.max(0, Math.min(100, p.stamina)) + '%';
 
-      if (p.camcorder) {
+      // Вид от первого лица = картинка с камеры (оверлей видоискателя),
+      // в третьем лице оверлея нет.
+      const camView = p.view === 'first' && !p.hidden;
+      if (camView) {
         ui.camOverlay.classList.remove('hidden');
         ui.camTime.textContent = formatTime(this.runTime);
-        ui.camBattery.textContent = 'BATT ' + Math.round(p.battery) + '%';
+        ui.camBattery.textContent = Math.round(p.battery) + '%';
+        ui.camMode.textContent = p.camcorder ? 'НОЧНОЙ РЕЖИМ' : 'ЗАПИСЬ';
+        ui.camOverlay.classList.toggle('night', !!p.camcorder);
+        ui.camOverlay.classList.toggle('low', p.battery < 22);
       } else {
         ui.camOverlay.classList.add('hidden');
       }
-      ui.hud.classList.toggle('cam', !!p.camcorder);
+      ui.hud.classList.toggle('cam', camView);
       if (ui.invHint) {
         ui.invHint.textContent = p.view === 'third'
-          ? '[I] РЮКЗАК · [V] 1-Е ЛИЦО'
-          : '[I] РЮКЗАК · [V] 3-Е ЛИЦО';
+          ? '[I] РЮКЗАК · [V] ПЕРВОЕ ЛИЦО'
+          : '[I] РЮКЗАК · [V] ТРЕТЬЕ ЛИЦО';
       }
 
       const hiddenUI = p.hidden ? true : false;

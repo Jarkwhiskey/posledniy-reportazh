@@ -88,8 +88,14 @@
     }
 
     setView(view) {
-      this.view = view === 'third' ? 'third' : 'first';
+      const next = view === 'third' ? 'third' : 'first';
+      this.view = next;
       this.camSnap = true;
+      // Камера пишет только от первого лица: в третьем ночной режим гаснет.
+      if (next === 'third' && this.camcorder) {
+        this.camcorder = false;
+        this.game.audio.setNight(false);
+      }
       if (this.model) {
         this.model.group.visible = !this.hidden && (this.view === 'third' || this.showBodyFP);
         this.model.setView(this.view === 'first', this.showBodyFP);
@@ -98,14 +104,17 @@
 
     toggleView() {
       if (this.hidden) return;
-      this.setView(this.view === 'first' ? 'third' : 'first');
-      this.game.showToast(this.view === 'third' ? 'Вид от третьего лица' : 'Вид от первого лица', 1600);
+      const next = this.view === 'first' ? 'third' : 'first';
+      this.setView(next);
+      this.game.showToast(next === 'third'
+        ? 'Смотрю на себя со стороны. Камера здесь не пишет — и ночной режим гаснет.'
+        : 'Снова её глазами. Камера пишет всё, что я вижу.', 2600);
       this.game.audio.click();
     }
 
     toggleBody() {
       if (this.view !== 'first') {
-        this.game.showToast('Тело видно только от первого лица', 2200);
+        this.game.showToast('Своё тело видно, только когда смотрю её глазами.', 2200);
         return;
       }
       this.showBodyFP = !this.showBodyFP;
@@ -113,7 +122,7 @@
         this.model.group.visible = this.showBodyFP;
         this.model.setView(true, this.showBodyFP);
       }
-      this.game.showToast(this.showBodyFP ? 'Тело видно' : 'Тело скрыто', 1600);
+      this.game.showToast(this.showBodyFP ? 'В кадр попали мои руки.' : 'Руки ушли из кадра.', 1600);
       this.game.audio.click();
     }
 
@@ -138,23 +147,36 @@
 
     toggleFlashlight() {
       if (this.battery <= 0) {
-        this.game.showToast('Фонарь не работает. Батарея — в рюкзаке [I].');
+        this.game.showToast('Щёлк. Темно. Без батареи фонарь — просто железка. [I]', 3200);
         return;
       }
-      if (this.camcorder) this.camcorder = false;
+      if (this.camcorder) {
+        this.camcorder = false;
+        this.game.audio.setNight(false);
+      }
       this.flashlightOn = !this.flashlightOn;
       this.game.audio.click();
+      this.game.showToast(this.flashlightOn
+        ? 'Фонарь горит. Свет — и мой, и их: он показывает меня не хуже, чем дорогу.'
+        : 'Фонарь погашен. В темноте меня не видно — если не шуметь.', 2600);
     }
 
     toggleCamcorder() {
       if (this.battery <= 0) {
-        this.game.showToast('Камкордеру нужна батарея. Открой рюкзак [I].');
+        this.game.showToast('Камера мертва без батареи. Придётся вставить новую. [I]', 3200);
+        return;
+      }
+      if (this.view !== 'first' || this.hidden) {
+        this.game.showToast('Ночная съёмка — только когда смотрю её глазами. [V]', 3000);
         return;
       }
       this.camcorder = !this.camcorder;
       if (this.camcorder) this.flashlightOn = false;
       this.game.audio.click();
       this.game.audio.setNight(this.camcorder);
+      this.game.showToast(this.camcorder
+        ? 'Ночной режим. Всё зеленеет… и батарея тает быстрее.'
+        : 'Обычная запись. Камера видит только то, что вижу я.', 2800);
     }
 
     setHidden(spot) {
@@ -194,11 +216,14 @@
       const zone = [];
       for (let r = 0; r < H; r++) zone.push(new Array(W).fill(null));
 
-      // комнаты — одна зона на зал
+      // комнаты — одна зона на зал (зал может состоять из нескольких прямоугольников)
       (level.rooms || []).forEach((room, i) => {
-        for (let r = room.r0; r <= room.r1; r++) {
-          for (let c = room.c0; c <= room.c1; c++) {
-            if (level.grid[r][c] === 0) zone[r][c] = 'room' + i;
+        const rects = room.rects || [room];
+        for (const rect of rects) {
+          for (let r = rect.r0; r <= rect.r1; r++) {
+            for (let c = rect.c0; c <= rect.c1; c++) {
+              if (level.grid[r] && level.grid[r][c] === 0) zone[r][c] = 'room' + i;
+            }
           }
         }
       });
@@ -332,8 +357,8 @@
           this.game.audio.setNight(false);
           const has = this.game.inventory && this.game.inventory.batteries > 0;
           this.game.showToast(has
-            ? 'Фонарь погас. Открой рюкзак [I] и вставь батарею.'
-            : 'Фонарь погас. Батарей нет — ищи в катакомбах.', 4200);
+            ? 'Фонарь сдох… В рюкзаке есть батарея — надо вставить. [I]'
+            : 'Тьма. Фонарь сдох, а батарей нет. Придётся идти на ощупь.', 4200);
         }
       }
 

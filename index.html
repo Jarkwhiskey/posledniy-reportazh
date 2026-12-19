@@ -24,8 +24,8 @@
     <!-- ================= HUD ================= -->
     <div id="hud" class="hidden">
       <div id="objective">
-        <div class="obj-label">ЗАДАЧА</div>
-        <div class="obj-text" id="objectiveText">Найти печати: 0 / 3</div>
+        <div class="obj-label">ЦЕЛЬ</div>
+        <div class="obj-text" id="objectiveText">Три печати — и я смогу уйти. <b>0 / 3</b></div>
       </div>
 
       <div id="seals">
@@ -35,10 +35,9 @@
       </div>
 
       <div id="crosshair"></div>
-      <div id="lookHint" class="hidden">Зажми ЛКМ и веди мышью — осмотреться · стрелки — поворот</div>
+      <div id="lookHint" class="hidden">ЛКМ + мышь — осмотреться · стрелки — поворот</div>
 
       <div id="prompt" class="hidden"><span class="key">E</span><span id="promptText"></span></div>
-      <div id="toast"></div>
 
       <div id="bottom">
         <div id="batteryBox">
@@ -53,18 +52,24 @@
       <div id="hideVignette" class="hidden">
         <div class="hide-bar top"></div>
         <div class="hide-bar bottom"></div>
-        <div class="hide-text">ВЫ СКРЫТЫ <span>— E, чтобы выйти</span></div>
+        <div class="hide-text">Я В ШКАФУ <span>— E, чтобы выйти</span></div>
       </div>
 
       <div id="camOverlay" class="hidden">
-        <div class="cam-corner tl"></div><div class="cam-corner tr"></div>
-        <div class="cam-corner bl"></div><div class="cam-corner br"></div>
-        <div class="cam-top">
-          <span class="rec"><i></i> REC</span>
-          <span id="camTime">00:00:00</span>
-          <span id="camBattery">BATT 100%</span>
+        <div class="cam-grid"></div>
+        <div class="cam-frame">
+          <div class="cam-corner tl"></div><div class="cam-corner tr"></div>
+          <div class="cam-corner bl"></div><div class="cam-corner br"></div>
         </div>
-        <div class="cam-bottom">SONY CCD-V8 · НОЧНОЙ РЕЖИМ</div>
+        <div class="cam-top">
+          <span class="rec"><i></i>REC</span>
+          <span class="cam-time" id="camTime">00:00:00</span>
+          <span class="cam-batt" id="camBattery">100%</span>
+        </div>
+        <div class="cam-bottom">
+          <span class="cam-model">SONY CCD-V8</span>
+          <span class="cam-mode" id="camMode">ЗАПИСЬ</span>
+        </div>
       </div>
 
       <div id="dangerLine"></div>
@@ -93,11 +98,12 @@
       <div class="menu-inner">
         <div class="kicker">ДЕЛО № 14 · ПРОПАВШИЕ БЕЗ ВЕСТИ</div>
         <h1>ПОСЛЕДНИЙ<br><span>РЕПОРТАЖ</span></h1>
-        <div class="tagline">Катакомбы не любят свидетелей.</div>
+        <div class="tagline">Я слышу их пение даже здесь.</div>
         <p class="intro">
-          Ты — репортёр, который спустился туда, куда не спускается никто.
-          Внизу живут культисты. Они поют. Найди три печати, открой решётку
-          и выберись на улицу, пока они не нашли тебя.
+          Я репортёр. Обычно я пишу о том, что вижу, — но то, что я вижу здесь,
+          лучше бы не видеть. Под землёй живут те, кто ушёл от света сам. Они поют,
+          и я слышу их через стену. Три печати — и решётка откроется. Я спущусь,
+          сниму всё на камеру и выберусь наверх, пока они не решили, что я — часть их хора.
         </p>
         <div class="controls desktop-controls">
           <div><b>W A S D</b><span>движение</span></div>
@@ -105,7 +111,7 @@
           <div><b>SHIFT</b><span>бег (выносливость)</span></div>
           <div><b>CTRL / C</b><span>присесть (тише)</span></div>
           <div><b>F</b><span>фонарь</span></div>
-          <div><b>R</b><span>камкордер / ночное зрение</span></div>
+          <div><b>R</b><span>камкордер (ночной режим)</span></div>
           <div><b>V</b><span>вид: 1-е / 3-е лицо</span></div>
           <div><b>B</b><span>тело от первого лица</span></div>
           <div><b>E</b><span>взаимодействие</span></div>
@@ -134,7 +140,7 @@
           </label>
           <button id="installBtn" class="btn hidden" type="button">УСТАНОВИТЬ ПРИЛОЖЕНИЕ</button>
         </div>
-        <div class="footnote">НАУШНИКИ ОБЯЗАТЕЛЬНЫ. СВЕТ И ШУМ ВЫДАЮТ ТЕБЯ.</div>
+        <div class="footnote">НАУШНИКИ ОБЯЗАТЕЛЬНЫ. СВЕТ И ШУМ ВЫДАЮТ МЕНЯ.</div>
       </div>
     </div>
 
@@ -155,8 +161,8 @@
     <div id="dead" class="screen hidden">
       <div class="menu-inner small">
         <div class="kicker red">ЗАПИСЬ ОБОРВАНА</div>
-        <h2 class="red">ТЕБЯ НАШЛИ</h2>
-        <p class="intro">Хор голосов стих. Остался только запах сырой земли и ладана.</p>
+        <h2 class="red">ОНИ МЕНЯ НАШЛИ</h2>
+        <p class="intro">Плёнка ещё крутится, но в кадре уже только их лица. Пение стихло. Кажется, я стал частью хора.</p>
         <button id="retryBtn" class="btn primary">ПОПРОБОВАТЬ СНОВА <span class="hint">[R]</span></button>
       </div>
     </div>
@@ -165,7 +171,7 @@
     <div id="win" class="screen hidden">
       <div class="menu-inner small">
         <div class="kicker">ЗАПИСЬ СОХРАНЕНА</div>
-        <h2>ТЫ ВЫБРАЛСЯ</h2>
+        <h2>Я ВЫБРАЛСЯ</h2>
         <p class="intro" id="winStats">Репортаж будет опубликован. Если кто-то поверит.</p>
         <button id="againBtn" class="btn primary">ЕЩЁ РАЗ</button>
       </div>
@@ -326,6 +332,8 @@
         </div>
       </div>
     </div>
+
+    <div id="toast"></div>
 
     <!-- ================= CINEMATIC ================= -->
     <div id="cineCaption">
